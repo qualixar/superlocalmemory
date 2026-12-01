@@ -2,7 +2,7 @@
 
 Built by `scripts/build-codex-plugin.mjs` from the single source in `plugin-src/`. Version stamped from `plugin-src/manifest.json`.
 
-Version: **4.2.34**
+Version: **4.2.35**
 
 ## Derived — do not edit by hand
 
@@ -21,6 +21,7 @@ Version: **4.2.34**
 - `agents/slm-memory-advisor.md`
 - `agents/slm-optimize-advisor.md`
 - `assets/icon.svg`
+- `commands/slm-cache.md`
 - `commands/slm-loop.md`
 - `skills/slm-bot-memory/SKILL.md`
 - `skills/slm-cache/SKILL.md`

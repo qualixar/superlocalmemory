@@ -1,6 +1,6 @@
 [project]
 name = "superlocalmemory"
-version = "4.2.34"
+version = "4.2.35"
 description = "The governed memory brain for AI agents: one local memory for Claude Code, Codex, Cursor, Copilot, ChatGPT and any MCP client"
 readme = "README.md"
 license = "AGPL-3.0-or-later"
@@ -267,7 +267,10 @@ superlocalmemory = ["ui/**/*", "optimize/NOTICE", "contracts/schemas/*.json", "r
     "claude-code-assets/agents/slm-memory-advisor.md",
     "claude-code-assets/agents/slm-optimize-advisor.md",
 ]
-"share/superlocalmemory/claude-code/commands" = ["plugin-src/commands/slm-loop.md"]
+"share/superlocalmemory/claude-code/commands" = [
+    "plugin-src/commands/slm-loop.md",
+    "plugin-src/commands/slm-cache.md",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

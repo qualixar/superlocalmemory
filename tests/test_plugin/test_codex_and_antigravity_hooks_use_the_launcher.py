@@ -170,11 +170,12 @@ def test_every_antigravity_hook_file_command_reaches_the_venv_slm(tmp_path):
 def test_the_antigravity_adapter_reaches_slm_through_the_launcher(tmp_path):
     _venv_slm(tmp_path)
     env = _env(tmp_path, ANTIGRAVITY)
-    # the adapter keeps one marker per conversation in the temp folder: a fresh id each run
+    # the adapter keeps one persistent marker per conversation under SLM_DATA_DIR
     out = run(["python3", str(ADAPTER), "pre-invocation"], env,
               stdin=json.dumps({"conversationId": f"conversation-{uuid.uuid4().hex}"}))
     assert out.returncode == 0, out.stderr
-    context = json.loads(out.stdout)["injectSteps"][0]["ephemeralMessage"]
+    step = json.loads(out.stdout)["injectSteps"][0]
+    context = step["systemMessage"]["systemMessage"]
     assert "RAN:venv ARGS:hook mandate" in context and "RAN:venv ARGS:hook start" in context
 
 

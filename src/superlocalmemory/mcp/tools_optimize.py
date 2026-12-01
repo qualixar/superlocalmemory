@@ -27,6 +27,15 @@ from superlocalmemory.core.operation_request import OperationKind
 from superlocalmemory.mcp.agent_context import get_current_agent_id
 from superlocalmemory.mcp.remote_caller import current_remote_key_id
 from superlocalmemory.mcp.tool_hints import ADDS, READ_ONLY, SETS
+from superlocalmemory.optimize.cache.freshness import (
+    SEMANTIC_ELIGIBLE_TAG,
+    extract_file_path,
+    is_file_backed_request,
+    is_semantic_eligible_key,
+    normalize_semantic_query,
+    pack_file_envelope,
+    unpack_and_verify_freshness,
+)
 from superlocalmemory.optimize.compress.ccr import _UUID4_RE, CCRStore
 from superlocalmemory.optimize.compress.router import CompressRouter as CompressRouter
 from superlocalmemory.optimize.compress.router import CompressTextResult as CompressTextResult
@@ -40,6 +49,7 @@ logger = logging.getLogger("slm.mcp.tools_optimize")
 _MAX_COMPRESS_BYTES: int = 1_000_000
 _MAX_KV_VALUE_BYTES: int = 1_000_000
 _MAX_KV_KEY_CHARS: int = 512
+_SEMANTIC_KV_MIN_FLOOR: float = 0.92
 
 # ─── Exported tool name list (used by server.py + tests) ─────────────────────
 
@@ -56,6 +66,97 @@ _OPTIMIZE_TOOL_NAMES = (
 _kv_lock = threading.Lock()
 _kv_hits: int = 0
 _kv_misses: int = 0
+_kv_semantic_hits: int = 0
+_kv_stale_evictions: int = 0
+_kv_tokens_saved: int = 0
+_kv_embedder: object | None = None
+_kv_embedder_lock = threading.Lock()
+
+
+def _estimate_tokens(text_bytes: bytes) -> int:
+    """Fast deterministic token estimate (~4 bytes/token) for KV savings telemetry."""
+    return max(1, len(text_bytes) // 4) if text_bytes else 0
+
+
+def _semantic_config_enabled() -> bool:
+    """True when OptimizeConfig enables semantic cache (fail-open False)."""
+    try:
+        from superlocalmemory.optimize.config.store import ConfigStore
+
+        return bool(ConfigStore().get().semantic_enabled)
+    except Exception:
+        return False
+
+
+def _embed_kv_text(text: str) -> bytes | None:
+    """Embed *text* into float32 bytes for scoped semantic KV lookup. Fail-open."""
+    global _kv_embedder
+    if not text or len(text.strip()) < 4:
+        return None
+    try:
+        import numpy as np
+
+        with _kv_embedder_lock:
+            if _kv_embedder is None:
+                from superlocalmemory.optimize.cache.semantic_embedder import (
+                    LazySemanticEmbedder,
+                )
+
+                _kv_embedder = LazySemanticEmbedder()
+            embedder = _kv_embedder
+        vec = embedder(text)
+        if vec is None:
+            return None
+        arr = np.asarray(vec, dtype=np.float32)
+        if arr.size == 0 or not np.all(np.isfinite(arr)):
+            return None
+        norm = float(np.linalg.norm(arr))
+        if norm <= 0.0:
+            return None
+        return (arr / norm).astype(np.float32).tobytes()
+    except Exception as exc:  # noqa: BLE001 - fail-open when embedder/numpy absent
+        logger.debug("KV semantic embedding skipped (fail-open): %s", exc)
+        return None
+
+
+def _active_keepalive_window() -> tuple[float, float]:
+    """Return ``(started_at, expires_at)`` for an active keep-alive window, else ``(0.0, 0.0)``."""
+    try:
+        from superlocalmemory.optimize.config.store import ConfigStore
+
+        cfg = ConfigStore().get()
+        now = time.time()
+        if cfg.keepalive_enabled and cfg.keepalive_expires_at > now and cfg.keepalive_window_hours > 0:
+            exp = float(cfg.keepalive_expires_at)
+            started = max(0.0, exp - float(cfg.keepalive_window_hours) * 3600.0)
+            return started, exp
+        return 0.0, 0.0
+    except Exception:
+        return 0.0, 0.0
+
+
+def _keepalive_summary() -> dict:
+    """Return a compact, fail-open keep-alive status dict for slm_optimize_stats."""
+    try:
+        from superlocalmemory.optimize.config.store import ConfigStore
+
+        cfg = ConfigStore().get()
+        now = time.time()
+        remaining = max(0, int(cfg.keepalive_expires_at - now)) if cfg.keepalive_enabled else 0
+        active = bool(cfg.keepalive_enabled and remaining > 0)
+        return {
+            "active": active,
+            "window_hours": int(cfg.keepalive_window_hours) if active else 0,
+            "remaining_seconds": remaining,
+            "upstream_ping": bool(cfg.keepalive_upstream_ping) if active else False,
+        }
+    except Exception:
+        return {
+            "active": False,
+            "window_hours": 0,
+            "remaining_seconds": 0,
+            "upstream_ping": False,
+        }
 
 
 def _tenant() -> str:
@@ -183,11 +284,23 @@ def register_optimize_tools(server) -> None:
 
     @server.tool(title="Cache Value", annotations=SETS)
     @admits(OperationKind.REMEMBER)
-    async def slm_cache_set(key: str, value: str, ttl_seconds: int = 86400) -> dict:
+    async def slm_cache_set(
+        key: str,
+        value: str,
+        ttl_seconds: int = 86400,
+        source_path: str | None = None,
+        semantic_key: str | None = None,
+        expected_mtime_ns: int | None = None,
+    ) -> dict:
         """Cache a result you want to reuse (tool output, file read, search result).
 
-        This caches results the agent explicitly routes through SLM — NOT the
-        Claude conversation turn (impossible without a proxy).
+        File-backed entries (``source_path`` or ``file:<abs_path>`` keys)
+        automatically record ``(realpath, dev, ino, mtime_ns, size)`` and
+        register a ``file:<path>`` tag so any edit evicts stale content
+        immediately (zero quality degradation). Non-code entries in allowlisted
+        prose namespaces (``search:``, ``url:``, ``query:``, ``web:``, ``doc:``)
+        can also be indexed for scoped semantic L2 fallback when semantic
+        caching is enabled or ``semantic_key`` is supplied.
 
         Do not cache secrets, credentials, or ccr_ids via this tool.
 
@@ -195,6 +308,9 @@ def register_optimize_tools(server) -> None:
             key: Cache key (max 512 chars). Namespaced per agent automatically.
             value: Value to store as string (max 1MB).
             ttl_seconds: Time-to-live in seconds (default 24h).
+            source_path: Optional absolute file path for automatic mtime freshness verification.
+            semantic_key: Optional prose query text to index for semantic fallback (never used for file/code keys).
+            expected_mtime_ns: Optional mtime_ns captured at read time to reject TOCTOU stale writes.
         """
         try:
             if not key or len(key) > _MAX_KV_KEY_CHARS:
@@ -203,46 +319,113 @@ def register_optimize_tools(server) -> None:
                     "stored": False,
                     "note": f"key must be 1–{_MAX_KV_KEY_CHARS} chars",
                 }
+            if current_remote_key_id() is not None and is_file_backed_request(key, source_path):
+                return {
+                    "ok": False,
+                    "stored": False,
+                    "note": "file-backed cache guards are local-only and refused for remote callers",
+                }
             value_bytes = value.encode("utf-8")
             if len(value_bytes) > _MAX_KV_VALUE_BYTES:
                 return {"ok": False, "stored": False, "note": "value exceeds 1MB limit"}
 
             cache_key, norm_tid = _kv_location(key)
-            ttl_exp = time.time() + ttl_seconds
+            now = time.time()
+            ttl_exp = now + ttl_seconds
+
+            stored_bytes, file_tag, reject_reason = pack_file_envelope(
+                value_bytes,
+                key,
+                source_path,
+                expected_mtime_ns=expected_mtime_ns,
+            )
+            if reject_reason is not None:
+                return {
+                    "ok": False,
+                    "stored": False,
+                    "file_guarded": False,
+                    "semantic_indexed": False,
+                    "note": f"refused to cache unverifiable/stale file ({reject_reason})",
+                }
+
+            explicit_sem = isinstance(semantic_key, str) and bool(semantic_key.strip())
+            sem_eligible = is_semantic_eligible_key(key, source_path)
+            will_index_sem = sem_eligible and (explicit_sem or _semantic_config_enabled())
+
+            tags = ["mcp-kv"]
+            if file_tag:
+                tags.append(file_tag)
+            if will_index_sem:
+                tags.append(SEMANTIC_ELIGIBLE_TAG)
 
             db = CacheDB.get_default()
+            # If overwriting an existing entry, clear any previous semantic vector
+            # so a repurposed key can never surface stale semantic hits.
+            prev_entry_id = db.get_entry_id(cache_key, norm_tid)
+            if isinstance(prev_entry_id, str) and prev_entry_id:
+                db.vec_delete(prev_entry_id)
+
             db.set(
                 cache_key,
                 norm_tid,
-                value_bytes,
+                stored_bytes,
                 model="mcp-kv",
                 ttl_expires=ttl_exp,
-                tags=["mcp-kv"],
+                tags=tags,
                 profile_id=active_profile_id(),
             )
             # ``tag_json`` is descriptive only; tag invalidation joins the
-            # normalized llmcache_tags index.  CacheManager registers that
-            # index itself, whereas this direct MCP KV surface writes to
-            # CacheDB.  Register it here so ``slm cache invalidate --tag
-            # mcp-kv`` actually removes entries created by slm_cache_set.
-            db.tag_register(cache_key, norm_tid, ["mcp-kv"])
-            return {"ok": True, "stored": True, "note": None}
+            # normalized llmcache_tags index. Register in a single call.
+            db.tag_register(cache_key, norm_tid, tags)
+
+            semantic_indexed = False
+            if will_index_sem:
+                query_text = (
+                    semantic_key.strip()
+                    if explicit_sem and isinstance(semantic_key, str)
+                    else normalize_semantic_query(key)
+                )
+                entry_id = db.get_entry_id(cache_key, norm_tid)
+                if isinstance(entry_id, str) and entry_id:
+                    vec_bytes = _embed_kv_text(query_text)
+                    if vec_bytes is not None:
+                        db.vec_add(
+                            entry_id,
+                            f"kvsem:{norm_tid}",
+                            vec_bytes,
+                            {"dim": len(vec_bytes) // 4, "model": "slm-kv-semantic"},
+                        )
+                        semantic_indexed = True
+
+            return {
+                "ok": True,
+                "stored": True,
+                "file_guarded": file_tag is not None,
+                "semantic_indexed": semantic_indexed,
+                "note": None,
+            }
 
         except Exception as exc:
             logger.error("slm_cache_set failed (fail-open): %s", exc)
             return {"ok": False, "stored": False, "note": f"internal error: {exc}"}
 
     @server.tool(title="Get Cached Value", annotations=READ_ONLY)
-    async def slm_cache_get(key: str) -> dict:
+    async def slm_cache_get(
+        key: str,
+        source_path: str | None = None,
+        semantic_fallback: bool | None = None,
+        min_similarity: float = _SEMANTIC_KV_MIN_FLOOR,
+    ) -> dict:
         """Retrieve a previously cached result.
 
-        Returns hit:True + value if the key exists and has not expired.
-        Returns hit:False (never raises) on miss, expiry, or any error.
-
-        Args:
-            key: Cache key used in slm_cache_set.
+        Performs exact SHA-256 lookup first. For file-backed requests
+        (``file:`` keys or ``source_path``), requires a valid freshness envelope
+        and verifies live ``(realpath, dev, ino, mtime_ns, size)``, auto-evicting
+        stale or unguarded entries. On exact miss for allowlisted prose
+        namespaces, optionally checks scoped semantic L2 vectors at >= 0.92
+        cosine similarity. Returns hit:False (never raises) on miss or error.
         """
-        global _kv_hits, _kv_misses
+        global _kv_hits, _kv_misses, _kv_semantic_hits, _kv_stale_evictions, _kv_tokens_saved
         try:
             if not key or len(key) > _MAX_KV_KEY_CHARS:
                 return {
@@ -252,18 +435,114 @@ def register_optimize_tools(server) -> None:
                     "note": f"key must be 1–{_MAX_KV_KEY_CHARS} chars",
                 }
             cache_key, norm_tid = _kv_location(key)
+            file_backed = is_file_backed_request(key, source_path)
+            if current_remote_key_id() is not None and file_backed:
+                return {
+                    "ok": False,
+                    "hit": False,
+                    "value": None,
+                    "note": "file-backed cache guards are local-only and refused for remote callers",
+                }
+            expected_path = extract_file_path(key, source_path) if file_backed else None
 
             db = CacheDB.get_default()
-            blob = db.get_value(cache_key, norm_tid)
-            if blob is None:
+            ka_started, ka_exp = _active_keepalive_window()
+            blob = (
+                db.get_value(
+                    cache_key,
+                    norm_tid,
+                    keepalive_until=ka_exp,
+                    keepalive_started_at=ka_started,
+                )
+                if ka_exp > 0
+                else db.get_value(cache_key, norm_tid)
+            )
+            if blob is not None:
+                payload, is_fresh, stale_reason = unpack_and_verify_freshness(
+                    blob,
+                    require_file_envelope=file_backed,
+                    expected_path=expected_path,
+                )
+                if not is_fresh:
+                    db.delete(cache_key, norm_tid)
+                    with _kv_lock:
+                        _kv_misses += 1
+                        _kv_stale_evictions += 1
+                    db.kv_counter_incr("kv_misses")
+                    db.kv_counter_incr("kv_stale_evictions")
+                    return {
+                        "ok": True,
+                        "hit": False,
+                        "value": None,
+                        "stale_evicted": True,
+                        "note": f"stale file cache evicted ({stale_reason})",
+                    }
+                saved_tok = _estimate_tokens(payload)
                 with _kv_lock:
-                    _kv_misses += 1
-                db.kv_counter_incr("kv_misses")  # M2: durable across restarts
-                return {"ok": True, "hit": False, "value": None, "note": None}
+                    _kv_hits += 1
+                    _kv_tokens_saved += saved_tok
+                db.kv_counter_incr("kv_hits")  # M2: durable across restarts
+                if saved_tok > 0:
+                    db.kv_counter_incr("kv_tokens_saved", saved_tok)
+                return {
+                    "ok": True,
+                    "hit": True,
+                    "value": payload.decode("utf-8"),
+                    "cache_tier": "exact",
+                    "note": None,
+                }
+
+            # Scoped semantic L2 fallback — strictly allowlisted prose namespaces only.
+            allow_sem = (
+                not file_backed
+                and is_semantic_eligible_key(key, source_path)
+                and (
+                    semantic_fallback is True
+                    or (semantic_fallback is None and _semantic_config_enabled())
+                )
+            )
+            if allow_sem:
+                threshold = max(_SEMANTIC_KV_MIN_FLOOR, min(1.0, float(min_similarity)))
+                vec_bytes = _embed_kv_text(normalize_semantic_query(key))
+                if vec_bytes is not None:
+                    matches = db.vec_search(f"kvsem:{norm_tid}", vec_bytes, top_k=3)
+                    now = time.time()
+                    eff_cutoff = min(now, ka_started) if (ka_exp > now and ka_started > 0.0) else now
+                    for entry_id, score in matches:
+                        if score < threshold:
+                            break
+                        row = db.get_by_id(entry_id)
+                        if row is None or row.tenant_id != norm_tid:
+                            continue
+                        if SEMANTIC_ELIGIBLE_TAG not in (row.tags or []):
+                            continue
+                        if row.ttl_expires is not None and row.ttl_expires <= eff_cutoff:
+                            continue
+                        payload, is_fresh, _ = unpack_and_verify_freshness(row.value)
+                        if not is_fresh:
+                            continue
+                        saved_tok = _estimate_tokens(payload)
+                        with _kv_lock:
+                            _kv_hits += 1
+                            _kv_semantic_hits += 1
+                            _kv_tokens_saved += saved_tok
+                        db.kv_counter_incr("kv_hits")
+                        db.kv_counter_incr("kv_semantic_hits")
+                        if saved_tok > 0:
+                            db.kv_counter_incr("kv_tokens_saved", saved_tok)
+                        return {
+                            "ok": True,
+                            "hit": True,
+                            "value": payload.decode("utf-8"),
+                            "cache_tier": "semantic",
+                            "similarity": round(float(score), 4),
+                            "note": None,
+                        }
+
             with _kv_lock:
-                _kv_hits += 1
-            db.kv_counter_incr("kv_hits")  # M2: durable across restarts
-            return {"ok": True, "hit": True, "value": blob.decode("utf-8"), "note": None}
+                _kv_misses += 1
+            db.kv_counter_incr("kv_misses")  # M2: durable across restarts
+            return {"ok": True, "hit": False, "value": None, "note": None}
 
         except Exception as exc:
             logger.error("slm_cache_get failed (fail-open): %s", exc)
@@ -292,6 +571,12 @@ def register_optimize_tools(server) -> None:
             with _kv_lock:
                 kv_h = persisted.get("kv_hits", _kv_hits)
                 kv_m = persisted.get("kv_misses", _kv_misses)
+                kv_sem = persisted.get("kv_semantic_hits", _kv_semantic_hits)
+                kv_evict = persisted.get("kv_stale_evictions", _kv_stale_evictions)
+                kv_tok = persisted.get("kv_tokens_saved", _kv_tokens_saved)
+            ka = _keepalive_summary()
+            ka["refreshes"] = int(persisted.get("keepalive_refreshes", 0))
+            ka["upstream_pings"] = int(persisted.get("keepalive_upstream_pings", 0))
             return {
                 "ok": True,
                 "compress_runs": snap.compress_runs,
@@ -300,6 +585,10 @@ def register_optimize_tools(server) -> None:
                 "cache_proxy_misses": snap.misses,
                 "cache_kv_hits": kv_h,
                 "cache_kv_misses": kv_m,
+                "cache_kv_semantic_hits": kv_sem,
+                "cache_kv_stale_evictions": kv_evict,
+                "tokens_saved_kv": kv_tok,
+                "keepalive": ka,
                 "ccr_note": ("CCR entry count not tracked per-session; see daemon /api/v1/metrics"),
                 "note": "proxy and kv stats are daemon-persisted across restarts",
             }
@@ -313,6 +602,10 @@ def register_optimize_tools(server) -> None:
                 "cache_proxy_misses": 0,
                 "cache_kv_hits": 0,
                 "cache_kv_misses": 0,
+                "cache_kv_semantic_hits": 0,
+                "cache_kv_stale_evictions": 0,
+                "tokens_saved_kv": 0,
+                "keepalive": {"active": False, "window_hours": 0, "remaining_seconds": 0},
                 "ccr_note": None,
                 "note": f"internal error: {exc}",
             }

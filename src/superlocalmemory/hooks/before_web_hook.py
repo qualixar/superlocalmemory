@@ -56,8 +56,64 @@ _MIN_FALLBACK_SEC = 1.0
 _RECALLED_MAX_CHARS = 3000
 _RECALLED_MIN_USEFUL = 50
 _PREVIEW_CHARS = 80
+_L2_CACHE_MAX_CHARS = 2000
 
 _SHIM_PREFIX = "[SLM PRE-WEB RECALL"
+
+
+def _lookup_l2_web_cache(query: str) -> str:
+    """Check local L2 KV cache for fresh ``url:`` / ``search:`` hits (<5ms, fail-open).
+
+    Strictly scoped to the calling agent's own namespace (zero cross-agent
+    disclosure) and strictly restricted to ``url:`` / ``search:`` keys.
+    Skips DB initialization entirely if ``llmcache.db`` does not yet exist.
+    """
+    try:
+        from pathlib import Path
+
+        from superlocalmemory.infra.data_root import state_path
+        from superlocalmemory.mcp.tools_optimize import _active_keepalive_window, _kv_location
+        from superlocalmemory.optimize.cache.freshness import unpack_and_verify_freshness
+        from superlocalmemory.optimize.storage.db import LLMCACHE_DBNAME, CacheDB
+
+        if not Path(state_path(LLMCACHE_DBNAME)).is_file():
+            return ""
+
+        db = CacheDB.get_default()
+        ka_started, ka_exp = _active_keepalive_window()
+        # Strict web-only key prefixes; never fall back to raw unprefixed keys
+        # and never cross into another agent's or user's cache namespace.
+        candidate_keys = (
+            (f"url:{query}", f"search:{query}")
+            if query.startswith(("http://", "https://"))
+            else (f"search:{query}", f"url:{query}")
+        )
+
+        for raw_key in candidate_keys:
+            cache_key, norm_tid = _kv_location(raw_key)
+            blob = (
+                db.get_value(
+                    cache_key,
+                    norm_tid,
+                    keepalive_until=ka_exp,
+                    keepalive_started_at=ka_started,
+                )
+                if ka_exp > 0
+                else db.get_value(cache_key, norm_tid)
+            )
+            if blob is None:
+                continue
+            payload, is_fresh, _ = unpack_and_verify_freshness(blob)
+            if not is_fresh or not payload:
+                continue
+            text = payload.decode("utf-8", errors="replace").strip()
+            if text:
+                db.kv_counter_incr("kv_hits")
+                db.kv_counter_incr("kv_tokens_saved", max(1, len(payload) // 4))
+                return text[:_L2_CACHE_MAX_CHARS]
+        return ""
+    except Exception:  # noqa: BLE001 - fail-open hook contract
+        return ""
 
 
 def _extract_query(payload: dict[str, Any]) -> str:
@@ -154,31 +210,45 @@ def main() -> int:
         preview = query[:_PREVIEW_CHARS].replace('"', "'")
         session_id = payload.get("session_id")
         started = time.monotonic()
+
+        l2_cached = _lookup_l2_web_cache(query)
         memory_evidence = _queue_context(query, session_id if isinstance(session_id, str)
                                          else "")
         if memory_evidence is None:
             left = _HOOK_BUDGET_SEC - (time.monotonic() - started)
-            if left < _MIN_FALLBACK_SEC:
-                return 0
-            recalled = _run_recall(query, timeout=min(left, _RECALL_TIMEOUT_SEC))
-            if not recalled:
-                return 0
+            if left >= _MIN_FALLBACK_SEC:
+                recalled = _run_recall(query, timeout=min(left, _RECALL_TIMEOUT_SEC))
+                if recalled:
+                    from superlocalmemory.core.injection import render_untrusted_text
+                    memory_evidence = render_untrusted_text(
+                        recalled,
+                        source_type="before-web-recall",
+                        source_id=preview,
+                    )
+        sections: list[str] = []
+        if l2_cached:
             from superlocalmemory.core.injection import render_untrusted_text
-            memory_evidence = render_untrusted_text(
-                recalled,
-                source_type="before-web-recall",
-                source_id=preview,
+            sections.append(
+                "[SLM L2 CACHE HIT — fresh cached result already on disk]\n"
+                + render_untrusted_text(
+                    l2_cached,
+                    source_type="before-web-l2-cache",
+                    source_id=preview,
+                )
             )
-        if not memory_evidence:
+        if memory_evidence:
+            sections.append(memory_evidence)
+        if not sections:
             return 0
+        combined = "\n\n".join(sections)
         sys.stdout.write(
             "<system-reminder>\n"
             f'{_SHIM_PREFIX} — fired before WebSearch/WebFetch on query: "{preview}"]\n'
-            "You're about to search the web. SLM already has these relevant memories.\n"
+            "You're about to search the web. SLM already has relevant cached/recalled context.\n"
             "READ THEM FIRST. If they answer the question, skip the web call. If they\n"
             "contradict what you'd find on the web, surface the contradiction. Do not\n"
             "ignore them.\n\n"
-            f"{memory_evidence}\n"
+            f"{combined}\n"
             "</system-reminder>\n"
         )
     except Exception:  # noqa: BLE001 — fail-open contract

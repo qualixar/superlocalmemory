@@ -1,11 +1,32 @@
 #!/usr/bin/env python3
-import json
+"""Antigravity 2.x + legacy hook adapter for SuperLocalMemory (v4.2.35)."""
 import hashlib
+import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
-import tempfile
+import time
+
+TOOL_NAME_MAP = {
+    "read_file": "Read",
+    "view_file": "Read",
+    "write_file": "Write",
+    "write_to_file": "Write",
+    "edit_file": "Edit",
+    "replace_file_content": "Edit",
+    "multi_replace_file_content": "MultiEdit",
+    "run_command": "Bash",
+    "search_web": "WebSearch",
+    "web_search": "WebSearch",
+    "web_fetch": "WebFetch",
+    "invoke_subagent": "Task",
+    "search_files": "Grep",
+}
+
+WEB_TOOLS = frozenset({"WebSearch", "WebFetch"})
+CUE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch"})
 
 
 def payload():
@@ -26,68 +47,279 @@ def command(action):
     return ["slm", "hook", action]
 
 
-def slm(action, data):
+def resolve_cwd(data):
+    cwd = data.get("cwd")
+    if isinstance(cwd, str) and cwd:
+        return cwd
     workspace_paths = data.get("workspacePaths")
-    env = dict(os.environ)
     if isinstance(workspace_paths, list) and workspace_paths and isinstance(workspace_paths[0], str):
-        env["CLAUDE_PROJECT_DIR"] = workspace_paths[0]
+        return workspace_paths[0]
+    return ""
+
+
+def resolve_session_id(data):
+    for key in ("conversationId", "session_id", "sessionId"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def normalize_args(raw_args):
+    if not isinstance(raw_args, dict):
+        return {}
+    out = dict(raw_args)
+    if "Path" in raw_args and "file_path" not in out:
+        out["file_path"] = raw_args["Path"]
+    if "TargetFile" in raw_args and "file_path" not in out:
+        out["file_path"] = raw_args["TargetFile"]
+    if "CommandLine" in raw_args and "command" not in out:
+        out["command"] = raw_args["CommandLine"]
+    if "Query" in raw_args and "query" not in out:
+        out["query"] = raw_args["Query"]
+    if "Url" in raw_args and "url" not in out:
+        out["url"] = raw_args["Url"]
+    return out
+
+
+def extract_context(raw_output):
+    """Extract displayable context from either plain text or hookSpecificOutput JSON."""
+    text = (raw_output or "").strip()
+    if not text:
+        return ""
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                hso = obj.get("hookSpecificOutput")
+                if isinstance(hso, dict):
+                    ctx = hso.get("additionalContext") or ""
+                    return ctx.strip() if isinstance(ctx, str) else ""
+                if obj == {}:
+                    return ""
+        except Exception:
+            pass
+    return text
+
+
+def extract_user_prompt(data):
+    for key in ("prompt", "userPrompt", "userMessage", "message"):
+        val = data.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return ""
+
+
+def slm_exec(action, data, timeout=8, deadline=None):
+    cwd = resolve_cwd(data)
+    env = dict(os.environ)
+    run_cwd = None
+    if cwd:
+        env["CLAUDE_PROJECT_DIR"] = cwd
+        if os.path.isdir(cwd):
+            run_cwd = cwd
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining < 0.4:
+            return 124, ""
+        timeout = min(timeout, remaining)
     try:
         result = subprocess.run(
             command(action), input=json.dumps(data), text=True,
-            capture_output=True, timeout=8, env=env,
+            capture_output=True, timeout=timeout, env=env, cwd=run_cwd,
         )
-        return result.stdout.strip()
+        return result.returncode, result.stdout.strip()
     except Exception:
-        return ""
+        return 1, ""
+
+
+def slm(action, data, timeout=8, deadline=None):
+    rc, out = slm_exec(action, data, timeout=timeout, deadline=deadline)
+    return out if rc == 0 else ""
+
+
+def claim_init_lock(marker):
+    """Atomically claim one-time init so concurrent PreInvocation calls do not duplicate."""
+    if marker is None:
+        return None, True
+    claim = marker.with_suffix(".claim")
+    try:
+        fd = os.open(str(claim), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(fd)
+        return claim, True
+    except FileExistsError:
+        # Age out abandoned claims older than 60s so a crashed init never blocks forever.
+        try:
+            if (time.time() - claim.stat().st_mtime) > 60:
+                claim.unlink(missing_ok=True)
+                fd = os.open(str(claim), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                os.close(fd)
+                return claim, True
+        except OSError:
+            pass
+        return claim, False
+    except OSError:
+        return None, True
+
+
+def marker_dir():
+    base = os.environ.get("SLM_DATA_DIR")
+    if base:
+        return pathlib.Path(base) / ".agy_session_markers"
+    return pathlib.Path.home() / ".superlocalmemory" / ".agy_session_markers"
 
 
 def lifecycle_marker(data):
-    conversation_id = data.get("conversationId")
-    if not isinstance(conversation_id, str) or not conversation_id:
+    session_id = resolve_session_id(data)
+    if not session_id:
         return None
-    digest = hashlib.sha256(conversation_id.encode("utf-8")).hexdigest()[:16]
-    return os.path.join(tempfile.gettempdir(), "slm-antigravity-" + digest)
+    mdir = marker_dir()
+    try:
+        mdir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return None
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:20]
+    return mdir / ("slm-init-" + digest)
+
+
+def already_past_first_turn(data):
+    """True when this conversation already has prior turns (prevents duplicate init)."""
+    inv = data.get("invocationNum")
+    if isinstance(inv, int) and inv > 1:
+        return True
+    tp = data.get("transcriptPath")
+    if isinstance(tp, str) and tp and os.path.isfile(tp):
+        try:
+            with open(tp, "r", encoding="utf-8", errors="ignore") as f:
+                for line in f:
+                    if '"PLANNER_RESPONSE"' in line:
+                        return True
+        except OSError:
+            pass
+    return False
 
 
 def main():
     event = sys.argv[1] if len(sys.argv) == 2 else ""
     data = payload()
-    if event == "pre-invocation":
+    session_id = resolve_session_id(data)
+    cwd = resolve_cwd(data)
+
+    if event in ("session-start", "pre-invocation"):
         marker = lifecycle_marker(data)
-        if marker and os.path.exists(marker):
+        enriched = dict(data)
+        if session_id:
+            enriched["session_id"] = session_id
+        if cwd:
+            enriched["cwd"] = cwd
+
+        if (marker and marker.exists()) or already_past_first_turn(data):
+            prompt = extract_user_prompt(data)
+            if len(prompt) >= 8:
+                recalled = extract_context(
+                    slm("auto_recall", {"prompt": prompt, "session_id": session_id, "cwd": cwd}, timeout=4)
+                )
+                if recalled:
+                    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recalled}}]}))
+                    return
             print(json.dumps({"injectSteps": []}))
             return
-        context = "\n\n".join(part for part in (slm("mandate", data), slm("start", data)) if part)
-        if marker:
-            try:
-                with open(marker, "x", encoding="utf-8"):
-                    pass
-            except FileExistsError:
+
+        claim, acquired = claim_init_lock(marker)
+        if not acquired:
+            print(json.dumps({"injectSteps": []}))
+            return
+
+        init_deadline = time.monotonic() + 12.0
+        try:
+            # Recheck marker under claim lock to close check-then-act contender races.
+            if marker and marker.exists():
                 print(json.dumps({"injectSteps": []}))
                 return
-        print(json.dumps({"injectSteps": [{"ephemeralMessage": context}]} if context else {"injectSteps": []}))
+            mandate_rc, mandate_raw = slm_exec("mandate", enriched, timeout=6, deadline=init_deadline)
+            start_rc, start_raw = slm_exec("start", enriched, timeout=6, deadline=init_deadline)
+            mandate_out = extract_context(mandate_raw) if mandate_rc == 0 else ""
+            start_out = extract_context(start_raw) if start_rc == 0 else ""
+            context = "\n\n".join(part for part in (mandate_out, start_out) if part)
+            # Mark initialization complete ONLY when start exited 0 (handles both
+            # silent success and failed-with-output accurately).
+            if marker and start_rc == 0:
+                try:
+                    marker.write_text("1", encoding="utf-8")
+                except OSError:
+                    pass
+        finally:
+            if claim is not None:
+                try:
+                    claim.unlink(missing_ok=True)
+                except OSError:
+                    pass
+        print(json.dumps(
+            {"injectSteps": [{"systemMessage": {"systemMessage": context}}]}
+            if context else {"injectSteps": []}
+        ))
+
     elif event == "pre-tool":
         tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
-        slm("before_web", {"tool_input": tool_call.get("args", {})})
-        print(json.dumps({"decision": "allow"}))
+        raw_name = str(tool_call.get("name", ""))
+        mapped_name = TOOL_NAME_MAP.get(raw_name, raw_name)
+        tool_input = normalize_args(tool_call.get("args", {}))
+        hook_payload = {
+            "session_id": session_id,
+            "tool_name": mapped_name,
+            "raw_tool_name": raw_name,
+            "tool_input": tool_input,
+            "cwd": cwd,
+        }
+        # Shared 4.0s deadline across both subprocesses (stays under 5s hook timeout).
+        deadline = time.monotonic() + 4.0
+        parts = []
+        if mapped_name in WEB_TOOLS:
+            web_ctx = extract_context(slm("before_web", hook_payload, timeout=3.0, deadline=deadline))
+            if web_ctx:
+                parts.append(web_ctx)
+        if mapped_name in CUE_TOOLS:
+            cue_ctx = extract_context(slm("cue", hook_payload, timeout=2.0, deadline=deadline))
+            if cue_ctx:
+                parts.append(cue_ctx)
+        combined = "\n\n".join(parts)
+        if combined:
+            print(json.dumps({"decision": "allow", "systemMessage": combined}))
+        else:
+            print(json.dumps({"decision": "allow"}))
+
     elif event == "post-tool":
         tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
-        slm("post_tool_outcome", {
-            "tool_name": tool_call.get("name", ""),
-            "tool_input": tool_call.get("args", {}),
+        raw_name = str(tool_call.get("name", ""))
+        mapped_name = TOOL_NAME_MAP.get(raw_name, raw_name)
+        hook_payload = {
+            "session_id": session_id,
+            "tool_name": mapped_name,
+            "raw_tool_name": raw_name,
+            "tool_input": normalize_args(tool_call.get("args", {})),
             "tool_response": data.get("toolResponse", data.get("error", "")),
-        })
+            "cwd": cwd,
+            "workspacePaths": data.get("workspacePaths", []),
+        }
+        # Shared 4.0s deadline across post_tool_outcome + checkpoint (stays under 5s timeout).
+        deadline = time.monotonic() + 4.0
+        slm("post_tool_outcome", hook_payload, timeout=2.5, deadline=deadline)
+        slm("checkpoint", hook_payload, timeout=2.0, deadline=deadline)
         print("{}")
+
     elif event == "stop":
-        slm("stop", data)
-        slm("stop_outcome", data)
-        marker = lifecycle_marker(data)
-        if marker:
-            try:
-                os.remove(marker)
-            except OSError:
-                pass
+        stop_payload = dict(data)
+        if session_id:
+            stop_payload["session_id"] = session_id
+        if cwd:
+            stop_payload["cwd"] = cwd
+        deadline = time.monotonic() + 8.5
+        slm("stop", stop_payload, timeout=4.5, deadline=deadline)
+        slm("stop_outcome", stop_payload, timeout=4.5, deadline=deadline)
+        # Never delete the persistent session marker on Stop: Antigravity fires
+        # Stop at the end of every turn, not only when a conversation closes.
         print(json.dumps({"decision": "allow"}))
+
     else:
         print("{}")
 

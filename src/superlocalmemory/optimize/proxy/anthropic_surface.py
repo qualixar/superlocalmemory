@@ -258,6 +258,16 @@ async def handle_messages(proxy: object, request: Request) -> Response:
             fwd_headers = _build_forward_headers(request, _ANTHROPIC_FORWARD_HEADERS)
             fwd_headers["content-length"] = str(len(outbound_bytes))
 
+            _ka = getattr(proxy, "keepalive", None)
+            if _ka is not None:
+                _ka.record_proxy_activity(
+                    provider="anthropic",
+                    tenant_id=_tenant_id,
+                    upstream_url=upstream_url,
+                    fwd_headers=fwd_headers,
+                    body=body,
+                )
+
             # 3. Cache store callback — accumulate SSE bytes and store after the
             #    stream completes so future identical requests are served from cache.
             #    BUG-FIX (v3.6.3): previously there was no accumulation at all —
@@ -306,6 +316,16 @@ async def handle_messages(proxy: object, request: Request) -> Response:
 
         fwd_headers = _build_forward_headers(request, _ANTHROPIC_FORWARD_HEADERS)
         fwd_headers["content-length"] = str(len(outbound_bytes))
+
+        _ka = getattr(proxy, "keepalive", None)
+        if _ka is not None:
+            _ka.record_proxy_activity(
+                provider="anthropic",
+                tenant_id=_tenant_id,
+                upstream_url=upstream_url,
+                fwd_headers=fwd_headers,
+                body=body,
+            )
 
         upstream_resp = await proxy.http_client.post(
             upstream_url, content=outbound_bytes, headers=fwd_headers,

@@ -39,7 +39,43 @@ from superlocalmemory.hooks._outcome_common import (
 _HOOK_NAME = "post_tool_outcome"
 
 # Tools that imply an "edit" signal (the agent acted on the fact).
-_EDIT_TOOLS = frozenset({"Edit", "Write", "NotebookEdit"})
+_EDIT_TOOLS = frozenset({
+    "Edit",
+    "Write",
+    "MultiEdit",
+    "NotebookEdit",
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+})
+
+
+def _invalidate_l2_file_cache(
+    tool_name: str,
+    tool_input: object,
+    *,
+    cwd: str | None = None,
+) -> None:
+    """Evict stale L2 file-cache entries whenever a file-mutating tool completes.
+
+    Runs in <1ms and is strictly fail-open; no-op if llmcache.db does not exist.
+    Resolves relative edit paths against the validated workspace *cwd*.
+    """
+    if tool_name not in _EDIT_TOOLS:
+        return
+    try:
+        from superlocalmemory.optimize.cache.freshness import (
+            extract_tool_file_path,
+            invalidate_file_cache_for_path,
+        )
+
+        target_path = extract_tool_file_path(tool_input)
+        if target_path:
+            invalidate_file_cache_for_path(target_path, base_dir=cwd)
+    except Exception:
+        pass
 
 # Nominal dwell value for non-edit tool uses that hit a marker.
 # The label formula clamps 2s..10s → 0.05..0.15 reward bonus.
@@ -118,6 +154,13 @@ def _inner_main(started: float | None = None) -> str:
 
     session_id = payload.get("session_id")
     tool_name = payload.get("tool_name") or ""
+    raw_cwd_top = payload.get("cwd")
+    if isinstance(tool_name, str) and tool_name:
+        _invalidate_l2_file_cache(
+            tool_name,
+            payload.get("tool_input"),
+            cwd=raw_cwd_top if isinstance(raw_cwd_top, str) and raw_cwd_top else None,
+        )
     if not isinstance(session_id, str) or not session_id:
         return "no_session"
 

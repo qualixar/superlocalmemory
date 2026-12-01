@@ -19,6 +19,8 @@ slm_cache_set(
     key:          str,          # required — cache key (max 512 chars)
     value:        str,          # required — value to store (max 1 MB)
     ttl_seconds:  int = 86400,  # time-to-live in seconds (default 24 h)
+    source_path:  str | None = None,   # optional abs file path for automatic mtime freshness guard
+    semantic_key: str | None = None,   # optional prose query text for semantic fallback (never file/code)
 ) -> dict
 ```
 
@@ -28,15 +30,22 @@ slm_cache_set(
 |-----|------|---------|
 | `ok` | bool | `True` on success; `False` on validation error or internal error |
 | `stored` | bool | `True` when the value was written to the cache |
+| `file_guarded` | bool | `True` when `(mtime_ns, size)` freshness verification and edit-time `file:<path>` invalidation are active |
+| `semantic_indexed` | bool | `True` when the non-code entry was also indexed for scoped semantic L2 fallback |
 | `note` | str \| None | Error detail or `None` on success |
 
 Keys are SHA-256-hashed internally per agent so they do not collide across agents. The raw key string you supply is the only handle you need. The namespace is the calling agent (`SLM_AGENT_ID`, or the `/mcp/<agent>` path), not the memory profile, so switching profiles does not give you a fresh cache. A caller on another computer gets its own namespace, keyed by its access key, and can never see a local agent's entries.
+
+**Zero stale-code guarantee (v4.2.35):** Any key starting with `file:/abs/path` (or passing `source_path`) automatically snapshots `(mtime_ns, size)` and registers a `file:<realpath>` tag. When any IDE edits or writes that file, SLM's `post_tool_outcome` hook evicts the cached entry in `<1ms`; even if the file changed outside the IDE, `slm_cache_get` verifies `os.stat` and auto-evicts before returning a clean miss.
 
 ## Tool: slm_cache_get
 
 ```
 slm_cache_get(
-    key: str,   # required — same key used in slm_cache_set
+    key:               str,          # required — same key used in slm_cache_set
+    source_path:       str | None = None,   # optional file path hint (disables semantic fallback)
+    semantic_fallback: bool | None = None,  # True forces semantic check on non-code keys; None follows config
+    min_similarity:    float = 0.92,        # cosine similarity floor (clamped >= 0.92)
 ) -> dict
 ```
 
@@ -45,8 +54,10 @@ slm_cache_get(
 | Key | Type | Meaning |
 |-----|------|---------|
 | `ok` | bool | `True` on clean execution (including miss); `False` on internal error |
-| `hit` | bool | `True` when the key exists and has not expired |
+| `hit` | bool | `True` when the key exists, is fresh on disk, and has not expired |
 | `value` | str \| None | The stored value on a hit; `None` on miss |
+| `cache_tier` | str | `"exact"` or `"semantic"` (present on hits; `"semantic"` is strictly blocked for `file:`/`code:` keys) |
+| `stale_evicted` | bool | `True` when an outdated file-backed entry was detected and auto-evicted |
 | `note` | str \| None | Error detail or `None` |
 
 `value` is the string you stored. A miss returns `{"ok": true, "hit": false, "value": null, "note": null}`. `ok: false` means something went wrong internally but the miss behaviour is the same — treat both as a cache miss and proceed with the real fetch.
@@ -130,7 +141,10 @@ slm cache clear [--json] [--tenant default]
 slm cache invalidate --tag <tag> [--json] [--tenant default]
 slm cache ttl --set <seconds> [--semantic <seconds>] [--json] [--tenant default]
 slm cache semantic on|off [--json] [--tenant default]
+slm cache keepalive 3h|6h|9h|off|status [--upstream-ping] [--json]
 ```
+
+`slm cache keepalive 3h|6h|9h` keeps active L2 cache entries warm across an unbroken 3-hour, 6-hour, or 9-hour work session (at zero extra API cost) and auto-expires cleanly when the window ends. Pass `--upstream-ping` only when routing Anthropic API traffic through `slm proxy` and you also want minimal 1-token server-side prompt-cache refresh pings during pauses.
 
 These subcommands control daemon-level cache settings and bulk removal. They do not read or write individual entries — use the MCP tools for that. Entries written by `slm_cache_set` carry the tag `mcp-kv`, so `slm cache invalidate --tag mcp-kv` removes them, and `slm cache clear` deletes every entry for the tenant.
 
@@ -143,7 +157,7 @@ These subcommands control daemon-level cache settings and bulk removal. They do 
 
 ---
 
-SuperLocalMemory v4.2.34 · Qualixar · AGPL-3.0-or-later
+SuperLocalMemory v4.2.35 · Qualixar · AGPL-3.0-or-later
 
 <!-- slm:no-mcp-cli:start -->
 ## When SLM's MCP tools are not in your tool list
