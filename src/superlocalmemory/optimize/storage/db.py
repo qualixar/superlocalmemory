@@ -440,18 +440,35 @@ class CacheDB:
             logger.warning("CacheDB.get failed (cache miss): %s", exc)
             return None
 
-    def get_value(self, cache_key: str, tenant_id: str) -> bytes | None:
+    def get_value(
+        self,
+        cache_key: str,
+        tenant_id: str,
+        *,
+        keepalive_until: float = 0.0,
+        keepalive_started_at: float = 0.0,
+    ) -> bytes | None:
         """Pure value lookup — no hit_count increment (unlike get()).
 
         Used by MCP KV tools which manage their own hit/miss counters.
+        When *keepalive_until* is in the future (active 3h/6h/9h keep-alive
+        window), preserves each row's base ``ttl_expires`` without mutating it
+        and keeps alive ONLY rows that were still unexpired when the keep-alive
+        window started (``ttl_expires > keepalive_started_at`` — never reviving
+        entries that had already expired prior to the window).
         Caller must have already normalized tenant_id. Fail-open: returns None on error.
         """
         try:
+            now = time.time()
+            if keepalive_until > now and keepalive_started_at > 0.0:
+                effective_cutoff = min(now, keepalive_started_at)
+            else:
+                effective_cutoff = now
             rows = self._db.execute(
                 "SELECT value_blob, compressed FROM llmcache_entries "
                 "WHERE cache_key = ? AND tenant_id = ? "
                 "AND (ttl_expires IS NULL OR ttl_expires > ?) LIMIT 1",
-                (cache_key, tenant_id, time.time()),
+                (cache_key, tenant_id, effective_cutoff),
             )
             if not rows:
                 return None
@@ -1099,6 +1116,44 @@ class CacheDB:
             return bool(rows)
         except sqlite3.Error:
             return False
+
+    def get_entry_id(self, cache_key: str, tenant_id: str) -> str | None:
+        """Return the ``entry_id`` for an existing ``(cache_key, tenant_id)`` row."""
+        try:
+            rows = self._db.execute(
+                "SELECT entry_id FROM llmcache_entries "
+                "WHERE cache_key = ? AND tenant_id = ? LIMIT 1",
+                (cache_key, tenant_id),
+            )
+            return str(dict(rows[0])["entry_id"]) if rows else None
+        except sqlite3.Error:
+            return None
+
+    def extend_active_ttls(
+        self,
+        min_expires: float,
+        *,
+        now: float | None = None,
+    ) -> int:
+        """Count active entries covered by an active keep-alive window (non-mutating).
+
+        Preserves every row's base ``ttl_expires`` on disk so turning keep-alive
+        off (or switching to a shorter window) immediately restores base TTLs
+        without lingering extensions. Fail-open: returns active entry count.
+        """
+        ts = time.time() if now is None else now
+        if min_expires <= ts:
+            return 0
+        try:
+            rows = self._db.execute(
+                "SELECT COUNT(*) AS n FROM llmcache_entries "
+                "WHERE ttl_expires IS NOT NULL AND ttl_expires > ?",
+                (ts,),
+            )
+            return int(dict(rows[0])["n"]) if rows else 0
+        except sqlite3.Error as exc:
+            logger.warning("CacheDB.extend_active_ttls failed (fail-open): %s", exc)
+            return 0
 
     def clear_tenant(self, tenant_id: str) -> int:
         tenant_id = _normalize_tenant_id(tenant_id)

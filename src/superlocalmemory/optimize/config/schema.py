@@ -40,6 +40,13 @@ _NESTED_ALIASES: dict[str, dict[str, str]] = {
     "proxy": {
         "enabled": "proxy_enabled",
     },
+    "keepalive": {
+        "enabled": "keepalive_enabled",
+        "window_hours": "keepalive_window_hours",
+        "expires_at": "keepalive_expires_at",
+        "interval_seconds": "keepalive_interval_seconds",
+        "upstream_ping": "keepalive_upstream_ping",
+    },
 }
 
 # compress_mode aliases → canonical value. Any unknown mode normalizes to
@@ -181,6 +188,13 @@ class OptimizeConfig:
     providers: dict = field(default_factory=dict)
     pricing: dict = field(default_factory=dict)
 
+    # Cache keep-alive work-session window (v4.2.35: 3h / 6h / 9h presets)
+    keepalive_enabled: bool = False
+    keepalive_window_hours: int = 0
+    keepalive_expires_at: float = 0.0
+    keepalive_interval_seconds: int = 240
+    keepalive_upstream_ping: bool = False
+
     # Metrics/savings
     active_model: str | None = None
     usd_to_inr_rate: float = 83.5
@@ -219,6 +233,19 @@ class OptimizeConfig:
         if self.prometheus_port < 1024 or self.prometheus_port > 65535:
             raise ValueError(
                 f"prometheus_port must be 1024-65535, got {self.prometheus_port!r}"
+            )
+        if not (0 <= self.keepalive_window_hours <= 24):
+            raise ValueError(
+                f"keepalive_window_hours must be 0-24, got {self.keepalive_window_hours!r}"
+            )
+        if self.keepalive_expires_at < 0:
+            raise ValueError(
+                f"keepalive_expires_at must be >= 0, got {self.keepalive_expires_at!r}"
+            )
+        if not (30 <= self.keepalive_interval_seconds <= 3600):
+            raise ValueError(
+                "keepalive_interval_seconds must be 30-3600, "
+                f"got {self.keepalive_interval_seconds!r}"
             )
         self.ttl.validate()
 
@@ -272,6 +299,11 @@ class OptimizeConfig:
             ttl_seconds=int(d.get("ttl_seconds", 86400)),
             providers=providers,
             pricing=dict(d.get("pricing", {})),
+            keepalive_enabled=bool(d.get("keepalive_enabled", False)),
+            keepalive_window_hours=int(d.get("keepalive_window_hours", 0)),
+            keepalive_expires_at=float(d.get("keepalive_expires_at", 0.0)),
+            keepalive_interval_seconds=int(d.get("keepalive_interval_seconds", 240)),
+            keepalive_upstream_ping=bool(d.get("keepalive_upstream_ping", False)),
             active_model=str(d.get("active_model", None)) if d.get("active_model") else None,
             usd_to_inr_rate=float(d.get("usd_to_inr_rate", 83.5)),
             pricing_overrides=dict(d.get("pricing_overrides", {})),
@@ -313,6 +345,11 @@ class OptimizeConfig:
             "ttl_seconds": self.ttl_seconds,
             "providers": {k: v.as_dict() for k, v in self.providers.items()},
             "pricing": self.pricing,
+            "keepalive_enabled": self.keepalive_enabled,
+            "keepalive_window_hours": self.keepalive_window_hours,
+            "keepalive_expires_at": self.keepalive_expires_at,
+            "keepalive_interval_seconds": self.keepalive_interval_seconds,
+            "keepalive_upstream_ping": self.keepalive_upstream_ping,
             "active_model": self.active_model,
             "usd_to_inr_rate": self.usd_to_inr_rate,
             "pricing_overrides": self.pricing_overrides,

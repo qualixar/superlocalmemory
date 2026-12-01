@@ -9,6 +9,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import sys
+import time
 from argparse import Namespace
 
 from superlocalmemory.cli.optimize_constants import (
@@ -75,6 +76,10 @@ def cmd_optimize_status(args: Namespace) -> None:
     except Exception:
         pass
 
+    now = time.time()
+    ka_rem = max(0, int(cfg.keepalive_expires_at - now)) if cfg.keepalive_enabled else 0
+    ka_active = bool(cfg.keepalive_enabled and ka_rem > 0)
+
     if use_json:
         data = {
             "status": "ok",
@@ -83,6 +88,9 @@ def cmd_optimize_status(args: Namespace) -> None:
             "semantic_enabled": cfg.semantic_enabled,
             "compress_enabled": cfg.compress_enabled,
             "compress_mode": cfg.compress_mode,
+            "keepalive_active": ka_active,
+            "keepalive_window_hours": cfg.keepalive_window_hours if ka_active else 0,
+            "keepalive_remaining_seconds": ka_rem,
             "proxy_running": proxy_running,
             "proxy_port": OPTIMIZE_DEFAULT_PORT,
             "config_version": cfg.config_version,
@@ -95,6 +103,12 @@ def cmd_optimize_status(args: Namespace) -> None:
     print(f"  Cache:     {'enabled' if cfg.cache_enabled else 'disabled'}"
           f"  (exact: {cfg.ttl.exact_seconds}s TTL,"
           f" semantic: {'OFF' if not cfg.semantic_enabled else f'{cfg.ttl.semantic_seconds}s'})")
+    if ka_active:
+        hrs, rem = divmod(ka_rem, 3600)
+        mins = rem // 60
+        print(f"  KeepAlive: ON ({cfg.keepalive_window_hours}h window, {hrs}h {mins:02d}m left)")
+    else:
+        print("  KeepAlive: OFF  (enable with: slm cache keepalive 3h|6h|9h)")
     print(f"  Compress:  {'enabled' if cfg.compress_enabled else 'disabled'}"
           f"  (mode: {cfg.compress_mode},"
           f" prose/L2: {'ON' if cfg.compress_prose else 'OFF'})")

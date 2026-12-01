@@ -168,6 +168,9 @@ NEUTRAL_ARGUMENTS: frozenset[str] = frozenset({
     # source_file (4.2.30, D-38): the local file a save was learned from; selects no
     # profile (and a remote caller is refused it at the door).
     "source_file",
+    # L2 cache v4.2.35 optional args on slm_cache_set / slm_cache_get: none selects
+    # a profile; source_path is refused for remote callers at the door (never stats host FS).
+    "expected_mtime_ns", "min_similarity", "semantic_fallback", "semantic_key", "source_path",
     # cues (4.2.30, W3-8): ``remember(cues=[...])`` binds reminders to the saved fact,
     # inside the profile the call is routed to; selects no profile.
     "cues",

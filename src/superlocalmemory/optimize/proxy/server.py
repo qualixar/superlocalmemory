@@ -14,6 +14,7 @@ from fastapi.responses import Response
 from superlocalmemory import __version__
 from superlocalmemory.core.outbound_http import GatedAsyncClient
 from superlocalmemory.optimize.config.schema import OptimizeConfig
+from superlocalmemory.optimize.proxy.keepalive import CacheKeepAliveManager
 from superlocalmemory.optimize.proxy.lifecycle import HookChain
 
 logger = logging.getLogger("slm.optimize.proxy")
@@ -41,6 +42,10 @@ class ProxyApp:
         self.http_client: GatedAsyncClient | None = None
         self._request_counter: int = 0
         self._counter_lock = asyncio.Lock()
+        self.keepalive = CacheKeepAliveManager(
+            config,
+            http_client_getter=lambda: self.http_client,
+        )
 
     async def startup(self) -> None:
         self.http_client = GatedAsyncClient(
@@ -56,15 +61,18 @@ class ProxyApp:
             ),
         )
         self.hooks = _load_hooks(self.config)
+        await self.keepalive.start()
         logger.info(
             "slm.optimize.proxy started version=%s port=8765 "
-            "cache_hook=%s compress_hook=%s",
+            "cache_hook=%s compress_hook=%s keepalive=%s",
             _PROXY_VERSION,
             type(self.hooks.cache).__name__ if self.hooks.cache else "None",
             type(self.hooks.compress).__name__ if self.hooks.compress else "None",
+            self.keepalive.is_active(),
         )
 
     async def shutdown(self) -> None:
+        await self.keepalive.stop()
         if self.http_client:
             await self.http_client.aclose()
             self.http_client = None
@@ -86,11 +94,13 @@ class ProxyApp:
         """
         self.config = config
         self.hooks = _load_hooks(config)
+        self.keepalive.update_config(config)
         logger.info(
-            "slm.optimize.proxy reloaded (config v%s): cache=%s compress=%s",
+            "slm.optimize.proxy reloaded (config v%s): cache=%s compress=%s keepalive=%s",
             getattr(config, "config_version", "?"),
             type(self.hooks.cache).__name__ if self.hooks.cache else "None",
             type(self.hooks.compress).__name__ if self.hooks.compress else "None",
+            self.keepalive.is_active(),
         )
 
 

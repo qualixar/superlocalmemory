@@ -1231,6 +1231,24 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
                              help="Semantic-cache TTL (seconds, >0)")
     cache_sem_p = cache_sub.add_parser("semantic", help="Enable/disable semantic cache")
     cache_sem_p.add_argument("semantic_value", choices=["on", "off"], help="on or off")
+    cache_ka_p = cache_sub.add_parser(
+        "keepalive",
+        help="Keep active cache warm for a 3h, 6h, or 9h work window",
+    )
+    cache_ka_p.add_argument(
+        "window",
+        nargs="?",
+        default="status",
+        choices=["3h", "6h", "9h", "3", "6", "9", "off", "status"],
+        help="Work window preset: 3h, 6h, 9h, off, or status (default: status)",
+    )
+    cache_ka_p.add_argument(
+        "--upstream-ping",
+        action="store_true",
+        dest="upstream_ping",
+        default=False,
+        help="Also send minimal 1-token prefix pings on proxy-routed Anthropic sessions",
+    )
     for _sp in cache_sub.choices.values():
         if not any(a.option_strings == ["--json"] for a in _sp._actions):
             _sp.add_argument("--json", action="store_true",

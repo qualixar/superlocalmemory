@@ -9,7 +9,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "web_search|web_fetch",
+        "matcher": "search_web|web_search|web_fetch|read_file|edit_file|write_file|run_command|view_file|write_to_file|replace_file_content|multi_replace_file_content",
         "hooks": [
           {
             "type": "command",
@@ -21,7 +21,7 @@
     ],
     "PostToolUse": [
       {
-        "matcher": "view_file|write_to_file|replace_file_content|run_command|search_files|web_fetch|web_search|invoke_subagent|generate_image",
+        "matcher": "read_file|write_file|edit_file|run_command|search_web|invoke_subagent|view_file|write_to_file|replace_file_content|multi_replace_file_content|search_files|web_fetch|web_search|generate_image",
         "hooks": [
           {
             "type": "command",

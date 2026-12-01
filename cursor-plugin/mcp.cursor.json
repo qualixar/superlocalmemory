@@ -3,7 +3,7 @@
     "superlocalmemory": {
       "args": [
         "--from",
-        "superlocalmemory==4.2.34",
+        "superlocalmemory==4.2.35",
         "slm",
         "mcp"
       ],
