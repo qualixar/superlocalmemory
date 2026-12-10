@@ -23,9 +23,17 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_server.test_profile_delete_moves_everything import (
-    _X, _DEFAULT_TEXT, _TEXT, _count, _delete_via_route, _store, pytestmark,  # noqa: F401
+    _DEFAULT_TEXT,
+    _X,
+    _count,
+    _delete_via_route,
+    _store,
 )
 from tests.test_server.test_profile_delete_moves_everything import _naming as _all_naming
+from tests.test_server.test_profile_delete_moves_everything import pytestmark as _needs_vectors
+
+# The same skip as the module it builds on: stores here load sqlite-vec.
+pytestmark = _needs_vectors
 
 #: Immutable logs that keep naming a deleted profile ON PURPOSE (this test's own oracle):
 #: a trigger forbids UPDATE and DELETE on each, so the hash chain cannot be truncated.
@@ -234,7 +242,7 @@ def test_an_injected_failure_leaves_the_aged_store_unchanged(aged):
 
 def test_the_profile_s_cache_entries_and_upload_links_go(aged):
     """llmcache.db and media/uploads.db name the profile too (acceptance 3)."""
-    from superlocalmemory.media.upload_links import DB_NAME, _DDL
+    from superlocalmemory.media.upload_links import _DDL, DB_NAME
     from superlocalmemory.optimize.storage.db import CacheDB
 
     root = aged.db.parent

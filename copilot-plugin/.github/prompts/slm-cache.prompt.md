@@ -41,7 +41,7 @@ slm_cache_set(
 
 Keys are SHA-256-hashed internally per agent so they do not collide across agents. The raw key string you supply is the only handle you need. The namespace is the calling agent (`SLM_AGENT_ID`, or the `/mcp/<agent>` path), not the memory profile, so switching profiles does not give you a fresh cache. A caller on another computer gets its own namespace, keyed by its access key, and can never see a local agent's entries.
 
-**Zero stale-code guarantee (v4.2.35):** Any key starting with `file:/abs/path` (or passing `source_path`) automatically snapshots `(mtime_ns, size)` and registers a `file:<realpath>` tag. When any IDE edits or writes that file, SLM's `post_tool_outcome` hook evicts the cached entry in `<1ms`; even if the file changed outside the IDE, `slm_cache_get` verifies `os.stat` and auto-evicts before returning a clean miss.
+**Zero stale-code guarantee (since 4.2.35):** Any key starting with `file:/abs/path` (or passing `source_path`) automatically snapshots `(mtime_ns, size)` and registers a `file:<realpath>` tag. When any IDE edits or writes that file, SLM's `post_tool_outcome` hook evicts the cached entry in `<1ms`; even if the file changed outside the IDE, `slm_cache_get` verifies `os.stat` and auto-evicts before returning a clean miss.
 
 ## Tool: slm_cache_get
 
