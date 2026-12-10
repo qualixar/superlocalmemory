@@ -5,6 +5,23 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.36] — Deleting a profile works on a long-used data folder, and `llm.reasoning_effort`
+
+Nothing to migrate. A profile that could not be deleted before (HTTP 409 "no recorded decision for ...") can now be deleted.
+
+### Fixed
+
+- **Deleting a profile no longer fails with 409 on a data folder that has been in use for a while (#356).** The delete folds the profile into `default` and, by design, refuses if any table that holds profile rows has no recorded decision. Many of those tables are created by the feature that first uses them (the event bus, retention rules, skill evolution, workflow mining, source quality, cross-project learning), so a fresh store did not have them and the completeness test passed while every long-used folder was refused. All 14 tables named in the report are now classified, and so are 30 more that a scan of the source found: legacy V3.0 tables from a V2 migration, ABAC policies, loop receipts, the erasure ledgers, the admission journal, the optimize cache and upload links. A few of those (pictures, pending saves, the context cache) were already handled by their own stores and are now recorded too.
+  - Memories and their facts move to `default` as before. Learned and derived state is deleted, including `memory_events` (an activity log that can hold memory text) and learning.db's derived `memories` copy. Immutable logs and erasure evidence (`skill_evolution_transitions`, loop receipts, the audit chain, erasure ledgers) are kept unchanged.
+  - **Retention is applied before the move.** A profile's own retention rules (a 30-day GDPR limit, for example) are enforced on its facts before they move, so moving them into `default` cannot extend how long they are kept. The rules themselves are then removed, so `default`'s retention does not change.
+  - The delete is refused, with nothing changed, while a save for that profile is still being written (its replay would target a deleted profile). Settled journal entries, the profile's optimize-cache entries and its open upload links (with their partial files) are removed.
+  - Image regions now move with their pictures; before this they kept the deleted profile's id.
+  - A new test reads every `CREATE TABLE` in the package and fails if a table with a `profile_id` column has no decision, so a new table cannot bring this back.
+
+### Added
+
+- **`llm.reasoning_effort` (#355).** Set `"reasoning_effort": "none" | "minimal" | "low" | "medium" | "high"` in the `llm` block of `config.json` or in the dashboard's settings save. It is sent to OpenAI-compatible and Azure providers. Unset (the default) sends exactly the same requests as 4.2.35, and Azure gpt-5 deployments keep `"none"`. Anthropic and Ollama are unaffected (Ollama keeps its own `think` control). An unknown value is refused with HTTP 400 from the dashboard and ignored with a warning in `config.json`. Switching provider from the CLI or the dashboard keeps the setting.
+
 ## [4.2.35] — Cross-IDE L2 Cache Engine, 3h/6h/9h Keep-Alive, and Full Antigravity 2.x Plugin Parity
 
 Nothing changes in `memory.db`, and existing `llmcache.db` entries remain readable with zero migration needed.

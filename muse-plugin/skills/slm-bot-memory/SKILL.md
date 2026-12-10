@@ -190,4 +190,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.35 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.36 · Qualixar · AGPL-3.0-or-later*
