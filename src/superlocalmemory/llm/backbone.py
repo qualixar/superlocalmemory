@@ -131,6 +131,8 @@ class LLMBackbone:
         self._timeout = config.timeout_seconds
         self._default_temperature = config.temperature
         self._default_max_tokens = config.max_tokens
+        # #355: "" = not set, nothing is sent (getattr: a config from an older caller).
+        self._reasoning_effort = getattr(config, "reasoning_effort", "") or ""
         # Set once an Ollama server rejects the think field (HTTP 400), so an
         # old server costs one extra request per process, not one per call.
         self._think_unsupported = False
@@ -351,6 +353,8 @@ class LLMBackbone:
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
+        if self._reasoning_effort:
+            payload["reasoning_effort"] = self._reasoning_effort
         # V3.5.9: If base_url is a bare base (e.g. "http://host:port/v1") without
         # the /chat/completions path, append it — matching OpenAI SDK behaviour and
         # fixing the /v1/v1 duplication reported in issue #29.
@@ -442,12 +446,14 @@ class LLMBackbone:
         payload: dict[str, Any] = {"messages": messages}
         if "gpt-5" in self._model.lower():
             payload["max_completion_tokens"] = max(max_tokens, 200)
-            payload["reasoning_effort"] = "none"
+            payload["reasoning_effort"] = self._reasoning_effort or "none"
             if temperature > 0:
                 payload["temperature"] = temperature
         else:
             payload["max_tokens"] = max_tokens
             payload["temperature"] = temperature
+            if self._reasoning_effort:
+                payload["reasoning_effort"] = self._reasoning_effort
         return url, headers, payload
 
     # -- Response parsing ---------------------------------------------------
