@@ -60,7 +60,8 @@ MOVE    action_outcomes, association_edges, atomic_facts, bm25_tokens,
         memory_kind_history, memory_merge_log, memory_scenes, pinned_facts,
         polar_embeddings, projection_obligations, projection_outbox,
         projection_tombstones, provenance, reembed_next_map, reembed_prev_map,
-        scene_fact_members, temporal_events, tool_events, trust_approvals, vector_row_map
+        scene_fact_members, temporal_events, tool_events, trust_approvals, vector_row_map,
+        contradictions, kg_nodes, memory_edges, memory_observations, semantic_facts
 MERGE   consolidated_summaries, entity_profiles, fact_entity_associations,
         graph_edges, ingestion_log, trust_scores
 REKEY   correction_cases, ingestion_operations
@@ -76,8 +77,25 @@ DELETE  activation_cache, backup_destinations, behavioral_assertions,
         rbac_memberships,
         slot_disputes, slot_key_alias,
         slot_revisions,
-        soft_prompt_templates, wiki_edits, wiki_files
-KEEP    erasure_receipts, fact_search_changes, profiles, write_commits
+        soft_prompt_templates, wiki_edits, wiki_files,
+        abac_policies, evolution_cycle_state, memory_events, retention_rules,
+        skill_evolution_log, langevin_state, learning_model_state_new, sheaf_sections,
+        staged_embeddings
+KEEP    correction_cases_erased, erasure_receipts, fact_search_changes,
+        loop_execution_receipts, loop_gate_jobs, profiles, skill_evolution_transitions,
+        write_commits
+
+Retention first: the source profile's own retention rules are enforced on its
+facts before anything moves. Moving them into 'default' must not let a fact
+outlive the period its workspace promised (a GDPR storage limit, say); its
+archive/tombstone lifecycle travels with it, and the rules themselves are then
+deleted so default's retention is unchanged.
+
+Tables made lazily by the feature that uses them (the event bus, retention,
+skill evolution, ABAC) exist only in a store that has been in use a while; the
+legacy V3.0 tables (contradictions, kg_nodes, memory_edges, memory_observations,
+semantic_facts, langevin_state, sheaf_sections) only in one migrated from V2.
+Both were unclassified until #356 and refused every delete on such a store.
 
 Canonical entities first MERGE by name (case-insensitive, the resolver's own
 rule): a moved entity that default already knows is folded into default's, and
@@ -229,10 +247,41 @@ DECISIONS: dict[str, tuple[str, str]] = {
     "mesh_state": (DELETE, "live coordination"),
     "entity_link_repair_undo": (DELETE, "undo record of an entity link repair; it names "
                                         "the deleted profile's rows and cannot apply after"),
+    # Created lazily by the feature that uses them, so only a store in use for a while
+    # has them; unclassified, they refused every delete on such a store (#356).
+    "memory_events": (DELETE, "the event bus's activity log (infra/event_bus.py): derived, "
+                              "time-limited by retention_policy, and its payload can hold "
+                              "memory text; its integer memory_id is a V2 key that does not "
+                              "resolve to a moved fact, so it cannot MOVE and stay resolvable"),
+    "retention_rules": (DELETE, "per-profile configuration; applied to the source's facts "
+                                "before they move (fold_profile), then dropped so default's "
+                                "own retention is not changed"),
+    "evolution_cycle_state": (DELETE, "skill evolution's derived cycle state"),
+    "skill_evolution_log": (DELETE, "skill evolution's derived history"),
+    "abac_policies": (DELETE, "access policies of the deleted profile; default must not "
+                              "inherit another workspace's access rules"),
+    "learning_model_state_new": (DELETE, "a migration's staging table, left only if it stopped"),
+    "staged_embeddings": (DELETE, "an embedding migration's staging rows; the fold refuses "
+                                  "while a re-index runs"),
+    # Legacy V3.0 tables the V2 migrator created (storage/v2_migrator.py); a store migrated
+    # from V2 may still have them. Content-bearing rows go where the memories go.
+    "semantic_facts": (MOVE, "legacy facts of the moved memories"),
+    "kg_nodes": (MOVE, "legacy graph nodes of the moved memories"),
+    "memory_edges": (MOVE, "legacy edges between the moved memories"),
+    "memory_observations": (MOVE, "legacy observations of the moved memories"),
+    "contradictions": (MOVE, "legacy contradiction records of the moved memories"),
+    "langevin_state": (DELETE, "legacy derived dynamics state"),
+    "sheaf_sections": (DELETE, "legacy derived consistency state"),
     # deliberately kept
     "write_commits": (KEEP, "immutable write receipts (a trigger forbids changes)"),
     "erasure_receipts": (KEEP, "Art. 17 receipts of erasures made in that profile"),
     "fact_search_changes": (KEEP, "ids-only change feed that drops the profile from cached indexes"),
+    "correction_cases_erased": (KEEP, "text-free audit of cases closed by an erasure "
+                                      "(compliance/erased_cases.py), like erasure_receipts"),
+    "loop_execution_receipts": (KEEP, "immutable loop receipts (a trigger forbids changes)"),
+    "loop_gate_jobs": (KEEP, "the gate jobs those receipts point at (a trigger forbids changes)"),
+    "skill_evolution_transitions": (KEEP, "hash-chained status log; triggers forbid UPDATE and "
+                                          "DELETE so the chain cannot be truncated"),
     "profiles": (KEEP, "deleted by the caller after the fold"),
 }
 
@@ -417,6 +466,21 @@ def _requeue_slots(conn: Any) -> None:
         "strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') FROM temp._fold_facts")
 
 
+def _enforce_source_retention(conn: Any, source: str) -> int:
+    """Apply the source's retention rules to its facts before they move (#356).
+
+    Soft lifecycle changes only (archive / tombstone), inside the fold's own
+    transaction, so a later failure rolls them back with everything else.
+    Returns how many facts changed lifecycle.
+    """
+    from superlocalmemory.compliance.retention import RetentionEngine
+
+    if RetentionEngine.peek_rules(conn, source) == []:  # None: an older layout, migrate and read
+        return 0
+    result = RetentionEngine(conn, autocommit=False).enforce(source)
+    return int(result.get("archived", 0)) + int(result.get("tombstoned", 0))
+
+
 def fold_profile(conn: Any, source: str, target: str = "default") -> dict[str, Any]:
     """Move ``source``'s memories to ``target`` in the caller's transaction.
 
@@ -438,6 +502,8 @@ def fold_profile(conn: Any, source: str, target: str = "default") -> dict[str, A
     merged = _merge_entities(conn, present, source, target)
     order = [t for t in _FIRST if t in present] + [t for t in tables if t not in _FIRST]
     counts: dict[str, Any] = {}
+    if "retention_rules" in present and "atomic_facts" in present:
+        counts["retention_enforced"] = _enforce_source_retention(conn, source)
     if "judge_receipts" in present:
         # W0-28: certificate cells are keyed by population and no cell reads FOLDED, so the
         # target neither inherits a certificate earned on the source's labels nor has its own

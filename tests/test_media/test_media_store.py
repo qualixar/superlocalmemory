@@ -242,6 +242,18 @@ def test_move_profile_rows_moves_everything(store):
     assert store.knn(vec(0), "p1", 5) == []
 
 
+def test_move_profile_rows_moves_the_regions_too(store):
+    """#356 acceptance 3: no row in media.db keeps the deleted profile's id."""
+    mid = _fill(store, "p1", "4" * 64)
+    store.put_regions(mid, "p1", 0, [{"bbox": (0.1, 0.1, 0.5, 0.5), "snippet": "kettle",
+                                      "label": "text"}])
+    store.move_profile_rows("p1", "default")
+    with store._write() as c:
+        assert c.execute("SELECT COUNT(*) FROM media_regions WHERE profile_id='p1'").fetchone()[0] == 0
+        assert c.execute("SELECT COUNT(*) FROM media_regions WHERE profile_id='default' "
+                         "AND media_id=?", (mid,)).fetchone()[0] == 1
+
+
 def test_profile_delete_sidecar_moves_media_and_makes_nothing_when_absent(root):
     from superlocalmemory.storage import profile_fold_sidecars as sidecars
 
