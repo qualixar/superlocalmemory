@@ -13,7 +13,9 @@ from superlocalmemory.storage.models import AtomicFact, MemoryRecord
 from superlocalmemory.truth.invariants import open_read_only
 from tests.test_core.test_coverage_backfill import _db
 
-NOW = datetime(2026, 12, 1, 12, 0, tzinfo=UTC)  # after the facts' real save time, on any day
+# After the facts' real save time on any day: they are stored with the wall clock, so a
+# fixed date went stale on 2026-12-01 and every age read "just now" (fixed in 4.2.36).
+NOW = datetime.now(UTC).replace(microsecond=0) + timedelta(hours=1)
 
 
 @pytest.fixture(autouse=True)

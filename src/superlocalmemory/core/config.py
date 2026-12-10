@@ -243,6 +243,37 @@ class EmbeddingConfig:
 # LLM Config
 # ---------------------------------------------------------------------------
 
+#: Values the OpenAI-compatible and Azure chat APIs accept for ``reasoning_effort``
+#: (#355). Empty means "not set": nothing is sent and each provider keeps its default.
+REASONING_EFFORTS: tuple[str, ...] = ("none", "minimal", "low", "medium", "high")
+
+
+def normalize_reasoning_effort(value: object) -> str:
+    """``llm.reasoning_effort`` checked at the boundary: "" or one of REASONING_EFFORTS.
+
+    Case and surrounding spaces are forgiven; anything else raises ValueError, so a
+    typo is reported where it is made instead of failing every later LLM call.
+    """
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError(f"reasoning_effort must be one of {', '.join(REASONING_EFFORTS)}")
+    effort = value.strip().lower()
+    if effort and effort not in REASONING_EFFORTS:
+        raise ValueError(f"reasoning_effort must be one of {', '.join(REASONING_EFFORTS)}, "
+                         f"not {value!r}")
+    return effort
+
+
+def _stored_reasoning_effort(llm_data: dict) -> str:
+    """config.json's value; a bad one is logged and ignored rather than bricking load."""
+    try:
+        return normalize_reasoning_effort(llm_data.get("reasoning_effort"))
+    except ValueError as exc:
+        logger.warning("config.json llm.reasoning_effort ignored: %s", exc)
+        return ""
+
+
 @dataclass(frozen=True)
 class LLMConfig:
     """LLM provider configuration per mode.
@@ -265,6 +296,9 @@ class LLMConfig:
     temperature: float = 0.0       # Deterministic by default
     max_tokens: int = 4096
     timeout_seconds: float = 60.0
+    # #355: sent as ``reasoning_effort`` to OpenAI-compatible and Azure providers when
+    # set; "" sends nothing (Azure gpt-5 keeps its "none"). See normalize_reasoning_effort.
+    reasoning_effort: str = ""
 
     @property
     def is_available(self) -> bool:
@@ -1584,6 +1618,7 @@ class SLMConfig:
             embedding_ollama_base_url=emb_data.get("ollama_base_url", ""),
             base_dir=raw_base_dir,
         )
+        config.llm = replace(config.llm, reasoning_effort=_stored_reasoning_effort(llm_data))
         config.active_profile = data.get("active_profile", "default")
         config.graph_backend = data.get("graph_backend", "auto")
         config.vector_backend = data.get("vector_backend", "auto")
@@ -1957,6 +1992,9 @@ class SLMConfig:
                 "model": self.llm.model,
                 "api_key": self.llm.api_key,
                 "base_url": self.llm.api_base,
+                # Written only when set, so an unchanged config.json stays byte-identical.
+                **({"reasoning_effort": self.llm.reasoning_effort}
+                   if self.llm.reasoning_effort else {}),
             },
             "embedding": {
                 "model_name": self.embedding.model_name,

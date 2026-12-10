@@ -488,7 +488,9 @@ class MediaStore(JobsMixin, DocumentsMixin, DocumentEraseMixin, EraseMixin, Reve
         with self._write() as conn:
             total += self._retire_clashing_sources(conn, from_profile, to_profile)
             total += self._move_vectors(conn, from_profile, to_profile)
-            for table in ("media_items", "documents", "jobs", "sources"):
+            # media_regions too (#356): read by media_id, but a row must not keep naming a
+            # profile that no longer exists.
+            for table in ("media_items", "documents", "jobs", "sources", "media_regions"):
                 total += conn.execute(f"UPDATE {table} SET profile_id = ? WHERE profile_id = ?",
                                       (to_profile, from_profile)).rowcount
         return total

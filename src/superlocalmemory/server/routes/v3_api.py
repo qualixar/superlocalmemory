@@ -458,6 +458,14 @@ def apply_settings_update(config: "SLMConfig", payload: dict) -> "SLMConfig":
     raw_model: str = (payload.get("model") or "").strip()
     new_model: str = raw_model if raw_model else (stored.model or "")
 
+    # ── reasoning_effort (#355) ───────────────────────────────────────────────
+    # Absent = unchanged; "" clears; anything else is validated (ValueError -> 400).
+    new_effort: str = stored.reasoning_effort
+    if "reasoning_effort" in payload:
+        from superlocalmemory.core.config import normalize_reasoning_effort
+
+        new_effort = normalize_reasoning_effort(payload.get("reasoning_effort"))
+
     # ── apply ─────────────────────────────────────────────────────────────────
     # dataclasses.replace preserves temperature / max_tokens / timeout_seconds.
     # Assigning to config.llm works because SLMConfig is not frozen.
@@ -468,6 +476,7 @@ def apply_settings_update(config: "SLMConfig", payload: dict) -> "SLMConfig":
         model=new_model,
         api_key=new_key,
         api_base=new_base,
+        reasoning_effort=new_effort,
     )
     return config
 
@@ -1313,6 +1322,7 @@ async def set_provider(request: Request):
             model=model,
             api_key=api_key,
             api_base=base_url,
+            reasoning_effort=config.llm.reasoning_effort,  # #355: a person's setting survives
         )
         config.save()
 

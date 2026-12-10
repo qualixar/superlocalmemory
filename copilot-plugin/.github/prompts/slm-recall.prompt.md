@@ -1,7 +1,7 @@
 ---
 name: slm-recall
 description: Search and retrieve facts, decisions, and past context from SuperLocalMemory. Use when the user asks to recall, find, search, or "what did we decide/say about X". Triggers multi-channel semantic retrieval with reranking; always call before storing anything new.
-version: "4.2.35"
+version: "4.2.36"
 agent: agent
 tools:
   - recall
@@ -617,4 +617,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.35 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.36 · Qualixar · AGPL-3.0-or-later*

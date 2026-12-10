@@ -11,7 +11,7 @@ description: >
 tools: Bash, recall, remember, Read, slm_loop_run, slm_loop_history, slm_loop_show
 model: inherit
 target: vscode
-version: "4.2.35"
+version: "4.2.36"
 ---
 
 # Role
@@ -85,4 +85,4 @@ assessment. The gate is the authority.
 
 ---
 
-SuperLocalMemory v4.2.35 · Qualixar · AGPL-3.0-or-later
+SuperLocalMemory v4.2.36 · Qualixar · AGPL-3.0-or-later

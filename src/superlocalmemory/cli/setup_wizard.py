@@ -775,6 +775,7 @@ def configure_provider(
         model=chosen_model,
         api_key=api_key,
         api_base=preset["base_url"],
+        reasoning_effort=updated.llm.reasoning_effort,  # #355: a person's setting survives
     )
     updated.save(mode_change=True)
     # 4.2.9: the per-mode file too, or the next `slm mode` switch restores the

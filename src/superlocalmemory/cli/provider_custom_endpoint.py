@@ -89,6 +89,7 @@ def configure_custom_endpoint_provider(
         model=model,
         api_key=api_key,
         api_base=endpoint,
+        reasoning_effort=updated.llm.reasoning_effort,  # #355: a person's setting survives
     )
     updated.save(mode_change=True)
     SLMConfig.write_current_mode(mode, updated.base_dir)

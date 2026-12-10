@@ -430,6 +430,7 @@ def delete_profile_from_db(name: str, *, move_to: str = "default") -> dict:
     root = Path(DB_PATH).parent
     sidecars.check_learning(root / "learning.db")
     sidecars.check_media(root)
+    sidecars.check_admission_journal(root, name)
     _refuse_unfoldable(name, move_to)
     # Receipt evidence lives in learning.db, not recall's memory.db.
     from superlocalmemory.storage.agent_experience import purge_profile_receipts
@@ -444,6 +445,9 @@ def delete_profile_from_db(name: str, *, move_to: str = "default") -> dict:
     ViewStore(root / "learning.db").erase_profile(name)
     sidecars.purge_learned_state(root / "learning.db", name)
     sidecars.purge_context_cache(root, name)
+    sidecars.purge_llmcache(root, name)
+    sidecars.purge_upload_links(root, name)
+    sidecars.settle_admission_journal(root, name)
     # Live mesh coordination of the deleted profile (mesh.db since 4.2.8; the
     # fold below would have deleted it when it sat in memory.db).
     from superlocalmemory.mesh.mesh_erasure import erase_profile as erase_mesh
