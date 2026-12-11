@@ -326,6 +326,12 @@ class HealthMonitor:
                            reason=reading.reason, available_mb=reading.available_mb,
                            kernel_level=reading.kernel_level)
             stop_process(target["pid"])
+            try:  # hold the reranker's re-arm until the machine has stayed calm (no flapping)
+                from superlocalmemory.retrieval import reranker
+
+                reranker.note_pressure_release()
+            except Exception:  # noqa: BLE001 - never let bookkeeping stop a release
+                logger.debug("could not note the pressure release", exc_info=True)
             return target
         return None
 

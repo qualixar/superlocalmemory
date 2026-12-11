@@ -77,6 +77,27 @@ def _memory_pressed() -> bool:
     from superlocalmemory.infra import memory_pressure
 
     return memory_pressure.pressed()
+# 4.2.37: a live recall never cold-starts the reranker. A dead worker means fusion order now and a
+# background warm-up for the next recall; SLM_RERANKER_INLINE_RESPAWN=1 restores the 4.2.36 behaviour
+# (spawn inside the request, wait for the load) as the rollback.
+_REARM_CALM_SECONDS = float(os.environ.get("SLM_RERANKER_REARM_CALM", "60"))
+_last_pressure_release: float | None = None
+
+
+def _inline_respawn_allowed() -> bool:
+    return os.environ.get("SLM_RERANKER_INLINE_RESPAWN", "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def note_pressure_release() -> None:
+    """The health monitor released a worker under memory pressure: hold re-arming for a calm period.
+
+    Without this the reranker came back the moment pressure dipped, was released again, and every
+    recall in between paid for a cold start (flapping).
+    """
+    global _last_pressure_release
+    _last_pressure_release = time.monotonic()
+
+
 _SUBPROCESS_RESPONSE_TIMEOUT = 15  # v3.4.52: 15s (was 180s). Long timeout blocked the
 # entire FastAPI event loop — a dead reranker subprocess held ALL
 # endpoints hostage for 3 minutes. 15s is enough for ONNX inference
@@ -239,6 +260,9 @@ class CrossEncoderReranker:
             return False
         if _memory_pressed():
             return False
+        released = _last_pressure_release
+        if released is not None and time.monotonic() - released < _REARM_CALM_SECONDS:
+            return False  # released a moment ago: wait until the machine has stayed calm
         return time.monotonic() >= getattr(self, "_warmup_not_before", 0.0)
 
     def _start_background_warmup(self, force: bool = False) -> bool:
@@ -493,7 +517,7 @@ class CrossEncoderReranker:
         )
 
     def _send_request(self, req: dict, timeout: float | None = None,
-                      block: bool = True, wait: float = 0.0) -> dict | None:
+                      block: bool = True, wait: float = 0.0, request_path: bool = False) -> dict | None:
         """Send JSON request to worker, get response. Thread-safe.
 
         Uses a short timeout (10s) for rerank requests since the model
@@ -535,6 +559,13 @@ class CrossEncoderReranker:
             # is short of memory: the recall keeps its fusion order instead.
             if self._worker_proc is None or self._worker_proc.poll() is not None:
                 if _memory_pressed():
+                    self._model_loaded = False
+                    return None
+                if request_path and not _inline_respawn_allowed():
+                    # The model died under us (pressure release, crash, recycle). A cold load takes
+                    # 13-17 s and the request would wait out its 15 s timeout: keep fusion order now,
+                    # let the background warm-up bring the model back for the next recall.
+                    self._kill_worker()
                     self._model_loaded = False
                     return None
                 self._ensure_worker()
@@ -780,7 +811,14 @@ class CrossEncoderReranker:
             "cmd": "rerank",
             "query": query,
             "documents": documents,
-        }, timeout=15.0, block=False, wait=_RERANK_QUEUE_WAIT_SECONDS)
+        }, timeout=15.0, block=False, wait=_RERANK_QUEUE_WAIT_SECONDS, request_path=True)
+
+        if resp is None and not self._model_loaded:
+            # The worker was gone: re-warm in the background (single-flight, gated) and say so honestly.
+            if not self._shutdown_event.is_set() and not self._worker_loading:
+                self._start_background_warmup()
+            sorted_cands = sorted(candidates, key=lambda x: (-x[1], x[0].fact_id))
+            return sorted_cands[:top_k], False, "fallback_not_ready"
 
         if resp is None or not resp.get("ok"):
             # Fallback: return by existing score

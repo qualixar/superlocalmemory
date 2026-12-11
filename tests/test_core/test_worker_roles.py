@@ -153,3 +153,13 @@ def test_every_model_worker_spawn_site_names_its_role() -> None:
         text = (src / rel).read_text()
         assert pattern.search(text), rel
         assert "worker_roles" in text, f"{rel} spawns a model worker without a role marker"
+
+
+def test_a_pressure_release_tells_the_reranker_to_hold_its_rearm(stopped, monkeypatch) -> None:
+    from superlocalmemory.retrieval import reranker
+
+    noted: list[bool] = []
+    monkeypatch.setattr(reranker, "note_pressure_release", lambda: noted.append(True))
+    workers = _monitor()._scan_workers(_Parent([_Child(3, PICTURE_ARGV)]))
+    assert _monitor()._relieve_pressure(workers, PRESSED) is not None
+    assert noted == [True]
