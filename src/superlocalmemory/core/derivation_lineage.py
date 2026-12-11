@@ -1,12 +1,24 @@
 # Copyright (c) 2026 Varun Pratap Bhardwaj / Qualixar
 # Licensed under AGPL-3.0-or-later - see LICENSE file
 
-"""Capture derivation lineage without inventing source spans."""
+"""Capture derivation lineage without inventing source spans.
+
+What is written depends on ``diagnostics.level`` (``core/config.py``). Recall
+reads lineage for FACTS only (``retrieval/source_fidelity_flags``,
+``core/source_fidelity_guard``). The lineage of a graph edge, a lexical row, an
+entity summary or a scene says "derived from these facts", which is already
+recorded by the graph and by the fact lineage, so at ``standard`` only fact
+lineage is stored and the rest is derived on demand
+(:func:`derive_lineage_rows`: the evidence export uses it, and
+:func:`backfill_derived_lineage` writes it for a store that wants it stored).
+At ``full`` every kind is stored, as before.
+"""
 
 from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -232,6 +244,49 @@ def _fact_record(base: dict[str, Any], fact_id: str, content: str | None,
             (fact_id, reason) if withhold else None)
 
 
+def _lineage_scope(db: Any, override: str | None) -> str:
+    """``fact`` or ``all``: what this store keeps lineage for (``diagnostics.level``)."""
+    if override in ("fact", "all"):
+        return str(override)
+    from superlocalmemory.core.config import diagnostics_for_db
+
+    return diagnostics_for_db(db).lineage_scope
+
+
+def _profile_record(base: dict[str, Any]) -> dict[str, Any]:
+    return dict(base, object_type="profile", object_id=base["profile_id"],
+                source_status="not_applicable",
+                unresolved_reason="profile_scope_not_derived_from_source_span")
+
+
+def _secondary_records(db: Any, base: dict[str, Any], operation_fact_ids: frozenset[str],
+                       by_fact: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """Lineage of what was built from an operation's facts: summaries, scenes,
+    graph edges and lexical rows. Stored at ``full``; derived at ``standard``."""
+    derived = dict(profile_id=base["profile_id"], operation_id=base["operation_id"],
+                   derivation_version=base["derivation_version"],
+                   operation_fact_ids=operation_fact_ids)
+    records = _derived_rows(db, table="entity_profiles", id_column="profile_entry_id",
+                            object_type="entity_summary", **derived)
+    records += _derived_rows(db, table="memory_scenes", id_column="scene_id",
+                             object_type="memory_scene", **derived)
+    records += _edge_rows(db, profile_id=base["profile_id"],
+                          operation_id=base["operation_id"],
+                          derivation_version=base["derivation_version"],
+                          operation_fact_ids=operation_fact_ids)
+    for fact_id in sorted(_indexed_ids(db, base["profile_id"], operation_fact_ids)):
+        lineage = by_fact.get(fact_id, {})
+        records.append(dict(
+            base, object_type="index_bm25", object_id=fact_id,
+            source_status=str(lineage.get("source_status", "unresolved")),
+            source_start=lineage.get("source_start"), source_end=lineage.get("source_end"),
+            source_text_sha256=str(lineage.get("source_text_sha256", "")),
+            source_fact_ids=(fact_id,),
+            unresolved_reason=str(lineage.get("unresolved_reason",
+                                              "source_fact_lineage_missing"))))
+    return records
+
+
 def plan_operation_lineage(
     db: Any,
     *,
@@ -240,8 +295,13 @@ def plan_operation_lineage(
     raw_content: str,
     fact_ids: tuple[str, ...],
     derivation_version: str,
+    lineage_scope: str | None = None,
 ) -> LineagePlan:
-    """Work out an operation's lineage with reads only (no write lock needed)."""
+    """Work out an operation's lineage with reads only (no write lock needed).
+
+    ``lineage_scope`` is ``"fact"`` (facts only) or ``"all"``; left out, it is
+    the store's ``diagnostics.level`` setting.
+    """
     fact_ids = tuple(fact_ids)
     head = dict(operation_id=operation_id, profile_id=profile_id, raw_content=raw_content,
                 fact_ids=fact_ids, derivation_version=derivation_version)
@@ -259,29 +319,9 @@ def plan_operation_lineage(
         by_fact[fact_id] = record
         if held is not None:
             withhold.append(held)
-    records.append(dict(base, object_type="profile", object_id=profile_id,
-                        source_status="not_applicable",
-                        unresolved_reason="profile_scope_not_derived_from_source_span"))
-    operation_fact_ids = frozenset(fact_ids)
-    derived = dict(profile_id=profile_id, operation_id=operation_id,
-                   derivation_version=derivation_version, operation_fact_ids=operation_fact_ids)
-    records.extend(_derived_rows(db, table="entity_profiles", id_column="profile_entry_id",
-                                 object_type="entity_summary", **derived))
-    records.extend(_derived_rows(db, table="memory_scenes", id_column="scene_id",
-                                 object_type="memory_scene", **derived))
-    records.extend(_edge_rows(db, profile_id=profile_id, operation_id=operation_id,
-                              derivation_version=derivation_version,
-                              operation_fact_ids=operation_fact_ids))
-    for fact_id in sorted(_indexed_ids(db, profile_id, operation_fact_ids)):
-        lineage = by_fact.get(fact_id, {})
-        records.append(dict(
-            base, object_type="index_bm25", object_id=fact_id,
-            source_status=str(lineage.get("source_status", "unresolved")),
-            source_start=lineage.get("source_start"), source_end=lineage.get("source_end"),
-            source_text_sha256=str(lineage.get("source_text_sha256", "")),
-            source_fact_ids=(fact_id,),
-            unresolved_reason=str(lineage.get("unresolved_reason",
-                                              "source_fact_lineage_missing"))))
+    if _lineage_scope(db, lineage_scope) == "all":
+        records.append(_profile_record(base))
+        records.extend(_secondary_records(db, base, frozenset(fact_ids), by_fact))
     hashes = tuple((fid, _content_sha(contents[fid]) if fid in contents else None)
                    for fid in fact_ids)
     return LineagePlan(**head, present=True, records=tuple(records),
@@ -389,5 +429,140 @@ def checkpoint_with_lineage(repository: Any, operation: Any, *,
             derivation_version=derivation_version, lineage_plan=plan, **checkpoint)
 
 
-__all__ = ["LineagePlan", "apply_checkpoint_lineage", "checkpoint_with_lineage", "apply_operation_lineage",
-           "capture_operation_lineage", "lineage_plan_for", "plan_operation_lineage"]
+# ---------------------------------------------------------------------------
+# Lineage that is derived, not stored (diagnostics.level = standard)
+# ---------------------------------------------------------------------------
+
+
+def _stored_operations(db: Any, profile_id: str) -> dict[str, dict[str, Any]]:
+    """Per operation: its derivation version, the clock of its first row and the
+    stored lineage of each of its facts (this is what ``standard`` always keeps)."""
+    operations: dict[str, dict[str, Any]] = {}
+    for row in db.execute(
+        "SELECT object_id,operation_id,derivation_version,source_status,source_start,"
+        "source_end,source_text_sha256,unresolved_reason,created_at FROM derivation_lineage "
+        "WHERE profile_id=? AND object_type='fact' ORDER BY operation_id,object_id",
+        (profile_id,),
+    ):
+        entry = operations.setdefault(str(row["operation_id"]), dict(
+            version=str(row["derivation_version"]), created_at=str(row["created_at"]),
+            facts={}))
+        # The same shape ``_fact_record`` hands to ``_secondary_records`` at save
+        # time: an exact fact carries no reason, so its lexical row keeps the
+        # default reason it has always had.
+        record = dict(source_status=row["source_status"], source_start=row["source_start"],
+                      source_end=row["source_end"],
+                      source_text_sha256=row["source_text_sha256"])
+        if row["unresolved_reason"]:
+            record["unresolved_reason"] = row["unresolved_reason"]
+        entry["facts"][str(row["object_id"])] = record
+    return operations
+
+
+def _lineage_row(record: dict[str, Any], created_at: str) -> dict[str, Any]:
+    """A record as the ``derivation_lineage`` table holds it."""
+    return {
+        "lineage_id": _lineage_id(record["profile_id"], record["object_type"],
+                                  record["object_id"], record["operation_id"]),
+        "profile_id": record["profile_id"], "object_type": record["object_type"],
+        "object_id": record["object_id"], "operation_id": record["operation_id"],
+        "derivation_version": record["derivation_version"],
+        "source_status": record["source_status"],
+        "source_start": record.get("source_start"), "source_end": record.get("source_end"),
+        "source_text_sha256": record.get("source_text_sha256", ""),
+        "source_fact_ids_json": json.dumps(list(record.get("source_fact_ids", ())),
+                                           separators=(",", ":")),
+        "unresolved_reason": record.get("unresolved_reason", ""),
+        "created_at": created_at,
+    }
+
+
+def _derive_for_operation(db: Any, profile_id: str, operation_id: str,
+                          entry: dict[str, Any]) -> list[dict[str, Any]]:
+    base = dict(profile_id=profile_id, operation_id=operation_id,
+                derivation_version=entry["version"])
+    records = [_profile_record(base)]
+    records += _secondary_records(db, base, frozenset(entry["facts"]), entry["facts"])
+    return [_lineage_row(record, entry["created_at"]) for record in records]
+
+
+def derive_lineage_rows(db: Any, profile_id: str) -> Iterator[dict[str, Any]]:
+    """Every row ``full`` would have stored for this profile besides the fact rows.
+
+    Worked out from what a ``standard`` store keeps: the fact lineage (which
+    operation made which fact), the graph, the summaries, the scenes and the
+    lexical index. Table-shaped dicts, one per (object, operation).
+    """
+    if not _table_exists(db, "derivation_lineage"):
+        return
+    for operation_id, entry in sorted(_stored_operations(db, profile_id).items()):
+        yield from _derive_for_operation(db, profile_id, operation_id, entry)
+
+
+def merge_derived_lineage(stored: list[dict[str, Any]],
+                          derived: Iterator[dict[str, Any]]) -> list[dict[str, Any]]:
+    """``stored`` plus every derived row it does not already hold, by ``lineage_id``."""
+    merged = {str(row["lineage_id"]): row for row in stored}
+    for row in derived:
+        merged.setdefault(str(row["lineage_id"]), row)
+    return [merged[key] for key in sorted(merged)]
+
+
+#: Rows written per transaction by :func:`backfill_derived_lineage`.
+_BACKFILL_BATCH = 500
+
+
+def backfill_derived_lineage(db: Any, profile_id: str | None = None) -> dict[str, int]:
+    """Store the lineage ``standard`` leaves out (``slm db backfill-lineage``).
+
+    For a store that moves back to ``full``, or that wants the rows on disk.
+    Only rows that are missing are written, in short transactions, and a fact
+    row is never touched: running it twice writes nothing the second time.
+    Returns the rows written per object type.
+    """
+    written: dict[str, int] = {}
+    if not _table_exists(db, "derivation_lineage"):
+        return written
+    profiles = [profile_id] if profile_id else [
+        str(row["profile_id"]) for row in db.execute(
+            "SELECT DISTINCT profile_id FROM derivation_lineage WHERE object_type='fact'")]
+    pending: list[dict[str, Any]] = []
+
+    def flush() -> None:
+        if not pending:
+            return
+        with db.transaction():
+            for row in pending:
+                db.execute(
+                    "INSERT OR IGNORE INTO derivation_lineage (lineage_id,profile_id,"
+                    "object_type,object_id,operation_id,derivation_version,source_status,"
+                    "source_start,source_end,source_text_sha256,source_fact_ids_json,"
+                    "unresolved_reason,created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    tuple(row[c] for c in _ROW_COLUMNS))
+        for row in pending:
+            written[row["object_type"]] = written.get(row["object_type"], 0) + 1
+        pending.clear()
+
+    for profile in profiles:
+        for operation_id, entry in sorted(_stored_operations(db, profile).items()):
+            have = _stored_rows(db, profile, operation_id)
+            for row in _derive_for_operation(db, profile, operation_id, entry):
+                if row["lineage_id"] in have:
+                    continue
+                pending.append(row)
+                if len(pending) >= _BACKFILL_BATCH:
+                    flush()
+    flush()
+    return written
+
+
+_ROW_COLUMNS = ("lineage_id", "profile_id", "object_type", "object_id", "operation_id",
+                "derivation_version", "source_status", "source_start", "source_end",
+                "source_text_sha256", "source_fact_ids_json", "unresolved_reason",
+                "created_at")
+
+
+__all__ = ["LineagePlan", "apply_checkpoint_lineage", "apply_operation_lineage",
+           "backfill_derived_lineage", "capture_operation_lineage", "checkpoint_with_lineage",
+           "derive_lineage_rows", "lineage_plan_for", "merge_derived_lineage",
+           "plan_operation_lineage"]
