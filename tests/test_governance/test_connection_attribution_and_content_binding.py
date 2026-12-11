@@ -17,7 +17,11 @@ from tests.test_server.test_canonical_remember_route import _client
 
 
 @pytest.mark.parametrize("private_capability", [True, False], ids=["connection", "claimed"])
-def test_save_binds_agent_claims_and_audit_content(engine_with_mock_deps, private_capability):
+def test_save_binds_agent_claims_and_audit_content(engine_with_mock_deps, private_capability,
+                                                   monkeypatch):
+    # What the chain records for a save (who, which content) is a ``full`` entry: at
+    # ``standard`` the engine's chain keeps security events only (diagnostics.audit_scope).
+    monkeypatch.setenv("SLM_DIAGNOSTICS_LEVEL", "full")
     engine = engine_with_mock_deps
     text = "Ship Atlas on Friday after the security review."
     with _client(engine) as client:
