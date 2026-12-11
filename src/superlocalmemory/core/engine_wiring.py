@@ -776,7 +776,7 @@ def wire_hooks(
         from superlocalmemory.compliance.audit import AuditChain
         from superlocalmemory.core.audit_record import audit_metadata
         audit_path = config.db_path.parent / "audit_chain.db"
-        audit_chain = AuditChain(audit_path)
+        audit_chain = AuditChain(audit_path, scoped=True)
         for op in ("store", "recall", "delete", "update"):
             # Who (the authenticated actor, the connection's agent, the user),
             # what (content hash, fact ids, operation id) -- L-16 / G-L2.

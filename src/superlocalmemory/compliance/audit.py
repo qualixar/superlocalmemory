@@ -100,7 +100,7 @@ CREATE TABLE IF NOT EXISTS audit_anchor_state (
 #: (save, recall, update, skill evolution, operator notes) is routine.
 _SECURITY_EXACT = frozenset({"delete", "erase", "export"})
 _SECURITY_PREFIXES = ("gdpr_erase", "gdpr_export", "projection_erase", "delete_", "erase_",
-                      "export_", "access.", "consent.", "permission", "rbac")
+                      "export_", "access.", "consent.", "permission", "rbac", "ops_resolve:")
 
 
 def is_security_operation(operation: str) -> bool:
@@ -127,6 +127,36 @@ def _deployment_for(base: Path) -> Any:
         cached = (*stamp, load_deployment_config(path))
         _DEPLOYMENT_CACHE[str(path)] = cached
     return cached[2]
+
+
+_CONFIG_READABLE_CACHE: dict[str, tuple[int, int, bool]] = {}
+
+
+def _config_file_unreadable(base: Path) -> bool:
+    """Whether ``config.json`` exists but cannot be read as a JSON object.
+
+    The diagnostics loader treats such a file as "no settings", i.e. ``standard``. For
+    the audit chain that would turn a damaged file into dropped evidence, so a file that
+    is there and cannot be read makes the chain record everything. A missing file is
+    just the default. Re-read only when the file changes.
+    """
+    path = base / "config.json"
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _CONFIG_READABLE_CACHE.get(str(path))
+    if cached is not None and cached[:2] == stamp:
+        return cached[2]
+    try:
+        unreadable = not isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError):
+        unreadable = True
+    _CONFIG_READABLE_CACHE[str(path)] = (*stamp, unreadable)
+    return unreadable
 
 
 #: The hash version new entries are written with.
@@ -443,6 +473,8 @@ class AuditChain:
                 return True
             from superlocalmemory.core.config import load_diagnostics_config
 
+            if _config_file_unreadable(base):
+                return True
             return load_diagnostics_config(base).audit_scope == "all"
         except Exception as exc:  # noqa: BLE001 - an unreadable policy never narrows the audit
             logger.warning("audit scope unreadable (%s); recording %s", exc, operation)

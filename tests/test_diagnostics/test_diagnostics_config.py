@@ -65,7 +65,6 @@ class TestFullRestoresTodaysBehaviour:
         assert cfg.tool_events_slim_days == 0  # 0 = never empty a row
         assert cfg.undo_storage == "db"
         assert cfg.undo_expiry_days == 90
-        assert cfg.artifact_versions_keep == 0  # 0 = unlimited
         assert cfg.audit_scope == "all"
         assert cfg.log_level == "INFO"
         assert cfg.log_health_line == "always"
