@@ -1397,8 +1397,9 @@ _LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
 class DiagnosticsConfig:
     """What bookkeeping this store keeps, resolved from level + overrides.
 
-    A ``0`` in a count means "no limit" (``log_cap_mb``, ``artifact_versions_keep``)
-    or "never" (``tool_events_slim_days``).
+    A ``0`` in a count means "no limit" (``log_cap_mb``) or "never"
+    (``tool_events_slim_days``). Derived-artifact history (``compiler/versions``:
+    5 per key, 3 for scenes) is rollback depth, not bookkeeping, so it has no item here.
     """
 
     level: str = "standard"
@@ -1409,8 +1410,6 @@ class DiagnosticsConfig:
     #: ``file``: repair undo snapshots under ``backups/undo/``. ``db``: in memory.db.
     undo_storage: str = "file"
     undo_expiry_days: int = 14
-    #: Versions kept per derived artifact; 0 = unlimited.
-    artifact_versions_keep: int = 20
     #: ``security``: erasure, delete, permission change, export. ``all``: everything.
     audit_scope: str = "security"
     log_level: str = "WARNING"
@@ -1427,7 +1426,7 @@ _DIAGNOSTICS_PRESETS: dict[str, DiagnosticsConfig] = {
     "standard": DiagnosticsConfig(),
     "full": DiagnosticsConfig(
         level="full", lineage_scope="all", tool_events_slim_days=0,
-        undo_storage="db", undo_expiry_days=90, artifact_versions_keep=0,
+        undo_storage="db", undo_expiry_days=90,
         audit_scope="all", log_level="INFO", log_health_line="always", log_cap_mb=0,
     ),
 }
@@ -1457,7 +1456,6 @@ _DIAGNOSTICS_ITEMS = {
     "tool_events_slim_days": _whole_number,
     "undo_storage": _choice("file", "db"),
     "undo_expiry_days": _whole_number,
-    "artifact_versions_keep": _whole_number,
     "audit_scope": _choice("security", "all"),
     "log_level": _choice(*_LOG_LEVELS),
     "log_health_line": _choice("on_change", "always"),
