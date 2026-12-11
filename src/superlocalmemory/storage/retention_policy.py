@@ -534,6 +534,78 @@ REGISTERED_POLICIES: dict[str, RetentionPolicy] = {
             ),
         ),
         RetentionPolicy(
+            table="artifact_versions",
+            kind=RetentionKind.EXTERNAL,
+            pruned_by="compiler.versions.keep_previous",
+            reason=(
+                "Previous rows of derived artifacts (summaries, scenes, personas). "
+                "Each write keeps the newest KEEP_LAST versions per artifact key and "
+                "deletes the rest in the same transaction (3 for scenes), so this "
+                "pass has nothing to add. 21,862 rows, 42.5 MB on the author's store."
+            ),
+        ),
+        RetentionPolicy(
+            table="artifact_version_facts",
+            kind=RetentionKind.NONE,
+            reason=(
+                "One row per (version, fact) a stored version quotes, so it is bounded "
+                "by the version rows and removed with them; erasing a fact removes the "
+                "versions that quote it. 651,434 rows, 40 MB on the author's store, "
+                "which is the cost of the version cap, not a second growth."
+            ),
+        ),
+        RetentionPolicy(
+            table="entity_link_repair_runs",
+            kind=RetentionKind.NONE,
+            reason=(
+                "One row per entity link repair run, holding its summary only. Bounded "
+                "by the number of repairs a person or an upgrade ever runs, a number we "
+                "control; the bulk is in the undo table below."
+            ),
+        ),
+        RetentionPolicy(
+            table="entity_link_repair_undo",
+            kind=RetentionKind.UNRESOLVED,
+            reason=(
+                "Rollback snapshot of one past repair, ~25 KB a row: 6,026 rows, 150 MB "
+                "on the author's store, no expiry. It has no clock of its own (its run "
+                "has one), so a time rule needs a join the registry cannot express yet, "
+                "and where standard keeps it (a file under backups/undo, 14 days; full "
+                "keeps 90) is a decision still open."
+            ),
+        ),
+        RetentionPolicy(
+            table="integrity_repair_receipts",
+            kind=RetentionKind.NONE,
+            reason=(
+                "One receipt per automatic integrity repair action, the record a person "
+                "reads to see what was changed and why. Bounded by repairs, which are "
+                "rare and bounded by the damage found; it describes what happened and "
+                "is not a snapshot."
+            ),
+        ),
+        RetentionPolicy(
+            table="integrity_repair_undo",
+            kind=RetentionKind.UNRESOLVED,
+            reason=(
+                "Row copies that undo an integrity repair: 12,246 rows, 28.7 MB on the "
+                "author's store, no expiry and no clock of its own (the run has one). "
+                "Same open question as the entity link undo: file with 14 days at "
+                "standard, 90 days at full, or in the store."
+            ),
+        ),
+        RetentionPolicy(
+            table="audit_chain",
+            kind=RetentionKind.NONE,
+            reason=(
+                "Tamper-evident security record in audit_chain.db: each entry's hash "
+                "covers the previous one, so removing any row breaks verification and "
+                "an age rule would destroy the proof. It is bounded the other way, by "
+                "what is recorded: security events only at standard "
+                "(compliance/audit.py), everything at full."
+            ),
+        ),
+        RetentionPolicy(
             table="graph_edges",
             kind=RetentionKind.EXTERNAL,
             pruned_by="core.graph_pruner.prune_graph",
