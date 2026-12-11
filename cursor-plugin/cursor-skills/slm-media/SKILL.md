@@ -225,6 +225,11 @@ Rules for reading them:
 - When you quote a PDF, give the page (`citation`) so the person can check it.
 - A picture with no readable text is found by what it shows only. It no
   longer comes back for a question about pictures that were never saved.
+- The picture model sleeps until a question asks for a picture (words such as
+  picture, photo, screenshot, diagram, PDF, page, slide; English). If the answer's
+  `channel_status.media` is `warming` and you asked for a picture, ask again in
+  about 20 seconds. `idle` is normal for a text question: nothing is wrong, and a
+  picture is still found by its own words, text and caption.
 
 ---
 

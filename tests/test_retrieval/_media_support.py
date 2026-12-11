@@ -72,7 +72,7 @@ class FakeClient:
         self.calls: list[tuple[str, float]] = []
         self.warmups = 0
 
-    def embed_query(self, text, *, wait_s=0.3):
+    def embed_query(self, text, *, wait_s=0.3, keep_alive=True):
         self.calls.append((text, wait_s))
         if self.vector is None:
             self.warmups += 1

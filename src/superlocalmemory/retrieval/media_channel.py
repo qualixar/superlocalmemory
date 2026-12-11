@@ -22,6 +22,8 @@ space, the channel stays off.
 from __future__ import annotations
 
 import logging
+import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -37,6 +39,26 @@ logger = logging.getLogger(__name__)
 
 ACTIVE_TTL_S = 30.0
 QUERY_CACHE_MAX = 256
+
+# A question is about pictures when it says so. English only: other languages see the picture channel
+# only while the worker happens to be warm (media saves and picture questions warm it).
+_PICTURE_WORDS = (
+    r"pictures?", r"pics?", r"photos?", r"images?", r"screenshots?", r"screen\s+shots?", r"diagrams?",
+    r"charts?", r"figures?", r"scan(?:s|ned)?", r"pdfs?", r"pages?", r"slides?", r"whiteboards?",
+    r"receipts?", r"drawings?", r"sketch(?:es)?", r"logos?",
+)
+_PICTURE_RE = re.compile(r"\b(?:" + "|".join(_PICTURE_WORDS) + r")\b", re.IGNORECASE)
+
+
+def media_intent(query: str) -> bool:
+    """Whether the question asks for a picture or a document page (whole words, English)."""
+    return bool(_PICTURE_RE.search(query or ""))
+
+
+def recall_wake_mode() -> str:
+    """``SLM_MEDIA_RECALL_WAKE``: intent (default) | always (the 4.2.36 behaviour) | never."""
+    mode = os.environ.get("SLM_MEDIA_RECALL_WAKE", "intent").strip().lower()
+    return mode if mode in ("intent", "always", "never") else "intent"
 MEDIA_SOURCE_TYPES = frozenset({"media", "document"})
 _IN_CHUNK = 500
 MISMATCH_LOG_S = 60.0
@@ -152,7 +174,7 @@ class MediaChannel:
             self._mismatch_logged[profile_id] = now
             logger.debug("picture channel is off: space_mismatch")
 
-    def query_vector(self, query: str) -> list[float] | None:
+    def query_vector(self, query: str, *, keep_alive: bool = True) -> list[float] | None:
         """The question as a vector, or None while the worker (or text embedder) is cold or busy."""
         plan = self._plan()
         if plan is not None and plan.query_from_text:
@@ -167,7 +189,7 @@ class MediaChannel:
             if cached is not None:
                 self._queries.move_to_end(key)
                 return cached
-        vector = client.embed_query(query, wait_s=0.3)
+        vector = client.embed_query(query, wait_s=0.3, keep_alive=keep_alive)
         if vector is None:
             return None
         with self._lock:
@@ -202,8 +224,20 @@ class MediaChannel:
             profile_id, include_global=include_global, include_shared=include_shared,
         ):
             return None, None
+        wake = False
+        plan = self._plan()
+        if not (plan is not None and plan.query_from_text):  # pictures share no space with the text model
+            mode = recall_wake_mode()
+            wake = mode == "always" or (mode == "intent" and media_intent(query))
+            client = self._embedder_factory()
+            is_warm = getattr(client, "is_warm", None)
+            if client is not None and callable(is_warm) and not is_warm():
+                if wake:
+                    client.warm_up()  # background and single-flight; this recall goes without
+                    return None, chstat.WARMING
+                return None, chstat.IDLE  # a text question never wakes the picture worker
         try:
-            vector = self.query_vector(query)
+            vector = self.query_vector(query, keep_alive=wake)
         except Exception as exc:  # noqa: BLE001
             logger.debug("picture query vector failed (%s)", type(exc).__name__)
             vector = None

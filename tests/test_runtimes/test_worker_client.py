@@ -162,6 +162,8 @@ def test_cold_ingest_can_answer_warming_and_warms_in_background(client_factory, 
 def test_embed_query_never_spawns_inside_a_recall(client_factory):
     c = client_factory()
     assert c.embed_query("hello") is None
+    assert c.pid is None, "embed_query started the worker (4.2.37: only a caller that decides to wake it may)"
+    c.warm_up()  # the media channel does this for a picture question; a text recall never does
     deadline = time.time() + 20
     while not c.is_warm() and time.time() < deadline:
         time.sleep(0.1)

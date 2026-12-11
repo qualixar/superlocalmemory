@@ -292,8 +292,9 @@ class MediaWorkerClient(MediaEmbedderPort):
         self.dim, self._loaded = int(reply.get("dim", 0)), True
 
     # -- requests -------------------------------------------------------------
-    def _request_locked(self, cmd: str, retry: bool = True, **fields: Any) -> dict:
+    def _request_locked(self, cmd: str, retry: bool = True, keep_alive: bool = True, **fields: Any) -> dict:
         self._halted = False
+        remaining = None if keep_alive else self._idle_remaining()  # read before the timer is cancelled
         self._cancel_timer()
         try:
             for attempt in (0, 1):
@@ -307,7 +308,7 @@ class MediaWorkerClient(MediaEmbedderPort):
                         raise MediaWorkerError("The model worker stopped unexpectedly. "
                                                "Run slm doctor, then try again.") from None
         finally:
-            self._after_request()
+            self._after_request(remaining=remaining)
         if not reply.get("ok"):
             raise MediaWorkerError(
                 f"The model worker could not process the request: "
@@ -319,7 +320,16 @@ class MediaWorkerClient(MediaEmbedderPort):
         with self._lock:
             return self._request_locked(cmd, retry, **fields)
 
-    def _after_request(self) -> None:
+    def _idle_remaining(self) -> float | None:
+        """Seconds until the idle timer would stop the worker, or None when none is armed."""
+        deadline = getattr(self, "_idle_deadline", None)
+        if deadline is None:
+            return None
+        return max(0.0, deadline - time.monotonic())
+
+    def _after_request(self, remaining: float | None = None) -> None:
+        """Re-arm the idle timer: the full idle time, or only what was left (``remaining``) for a
+        request that must not keep the worker alive (a text question that found it warm)."""
         pid = self.pid
         if pid is None:
             return
@@ -327,7 +337,9 @@ class MediaWorkerClient(MediaEmbedderPort):
             logger.warning("image worker is over its memory limit (%d MB); stopping it", self.rss_limit_mb)
             self._kill()
             return
-        self._timer = threading.Timer(self.idle_s, self._idle_expired)
+        wait = self.idle_s if remaining is None else min(self.idle_s, remaining)
+        self._idle_deadline = time.monotonic() + wait
+        self._timer = threading.Timer(wait, self._idle_expired)
         self._timer.daemon = True
         self._timer.start()
 
@@ -454,17 +466,22 @@ class MediaWorkerClient(MediaEmbedderPort):
         """One page image read by the document model: ``{"engine", "text", "regions"}`` (``document`` pack)."""
         return self._image_request("parse_document", wait_cold, path=str(path))
 
-    def embed_query(self, text: str, *, wait_s: float = 0.3) -> list[float] | None:
-        """For recall: a vector only if the worker is already warm and free; otherwise None."""
+    def embed_query(self, text: str, *, wait_s: float = 0.3, keep_alive: bool = True) -> list[float] | None:
+        """For recall: a vector only if the worker is already warm and free; otherwise None.
+
+        Never starts the worker (4.2.37): a recall that finds it cold simply goes without. Waking it is
+        the caller's decision (``retrieval.media_channel``: picture questions only). ``keep_alive=False``
+        serves the query without pushing the idle deadline later, so a text question never prolongs
+        a model that only a picture question should keep in memory."""
         if len(text) > worker_limits.MAX_TEXT_CHARS:
             return None
         if not self.is_warm():
-            self.warm_up()
             return None
         if not self._lock.acquire(timeout=wait_s):
             return None
         try:
-            return self._request_locked("embed_text", texts=[text], prompt="SearchQuery")["vectors"][0]
+            return self._request_locked("embed_text", keep_alive=keep_alive, texts=[text],
+                                        prompt="SearchQuery")["vectors"][0]
         except MediaWorkerError as exc:
             logger.info("image worker query failed: %s", exc)
             return None
