@@ -187,7 +187,8 @@ REGISTERED_POLICIES: dict[str, RetentionPolicy] = {
                 "Input to the assertion miner and the evolution triggers, which "
                 "read recent activity. The window is long because no reader "
                 "declares one and the cost of guessing short is a lost signal, "
-                "not a bigger file."
+                "not a bigger file. Rows older than diagnostics.tool_events_slim_days "
+                "(30 at standard) also lose their text, see storage/tool_events_slim."
             ),
         ),
         RetentionPolicy(

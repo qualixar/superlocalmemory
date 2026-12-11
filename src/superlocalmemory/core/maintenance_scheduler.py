@@ -582,6 +582,22 @@ class MaintenanceScheduler:
                 ", ".join(f"{name} x{count}" for name, count in sorted(failing.items())),
             )
 
+    def _diagnostics_retention_pass(self) -> None:
+        """Bookkeeping that ``diagnostics.level`` bounds: old tool-event text.
+
+        Each step reads this store's own setting, so ``full`` leaves everything
+        and a failure in one step never stops the next (it is recorded, and
+        escalates like every other step when it keeps failing).
+        """
+        try:
+            from superlocalmemory.storage.tool_events_slim import (
+                slim_tool_events_for_db,
+            )
+            slim_tool_events_for_db(self._db)
+            self._record_step("tool event slimming", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("tool event slimming", False, str(exc))
+
     def _run(self) -> None:
         """Execute maintenance + auto-backup check, then schedule next run."""
         if not self._running:
@@ -830,6 +846,8 @@ class MaintenanceScheduler:
             self._record_step("retention", True)
         except Exception as exc:  # noqa: BLE001
             self._record_step("retention", False, str(exc))
+
+        self._diagnostics_retention_pass()
 
         # V3.4.10: Check if auto-backup is due
         try:
