@@ -8,6 +8,8 @@ store. Three modes:
     quiet     recall rounds on the snapshot, nothing else running
     contention  the same rounds while live-like background load runs in the same process
     scale     recall rounds on a snapshot grown to ~N x (see ``scale_clone``)
+    coldstart gate G1: kill the reranker worker, then time the next 10 recalls and how long the
+              model takes to come back (4.2.36 spawned a cold worker INSIDE the request: ~15 s each)
 
 Why it is built this way (every point cost a wrong number once, 2026-12-11):
   * The store root is an explicit ``--root``; ``SLM_DATA_DIR`` and the config's ``base_dir``
@@ -225,7 +227,8 @@ def summarize(profile: str, samples: list[dict]) -> dict:
 
 
 def measure(root: Path, profiles: list[str], rounds: int, queries: tuple[str, ...],
-            limit: int, load: "BackgroundLoad | None" = None, max_seconds: int = 900) -> dict:
+            limit: int, load: "BackgroundLoad | None" = None, max_seconds: int = 900,
+            coldstart: bool = False) -> dict:
     root = assert_not_live(root)
     started = time.monotonic()
     engine, counter = open_engine(root)
@@ -235,6 +238,10 @@ def measure(root: Path, profiles: list[str], rounds: int, queries: tuple[str, ..
         assert_sqlite_vec_only(engine)
     for _ in range(2):  # prime caches that the first recall builds
         engine.recall("warmup query about anything", profile_id=profiles[0], limit=limit, fast=True)
+    if coldstart:
+        cold = run_coldstart(engine, profiles[0], queries, limit)
+        return {"mode": "coldstart", "root": str(root), "valid": counter.counts["embedder_not_ready"] == 0,
+                "log_events": counter.counts, "coldstart": cold}
     counter.counts = {key: 0 for key in counter.counts}  # warm-up noise does not count
     if load:
         load.start()
@@ -255,6 +262,50 @@ def measure(root: Path, profiles: list[str], rounds: int, queries: tuple[str, ..
     if callable(close):
         close()
     return report
+
+
+# --------------------------------------------------------------------------- cold start (G1)
+
+
+def kill_reranker_workers() -> list[int]:
+    """SIGKILL this process's reranker worker children, as the memory-pressure release did."""
+    import psutil
+
+    killed: list[int] = []
+    for child in psutil.Process().children(recursive=True):
+        try:
+            if "reranker_worker" in " ".join(child.cmdline()):
+                child.kill()
+                killed.append(child.pid)
+        except psutil.Error:
+            continue
+    return killed
+
+
+def run_coldstart(engine, profile: str, queries: tuple[str, ...], limit: int, calls: int = 10,
+                  warm_limit_s: int = 60) -> dict:
+    """G1: after a forced reranker kill, ``calls`` recalls must each be fast and the model must return."""
+    deadline_ok = False
+    killed = kill_reranker_workers()
+    started = time.monotonic()
+    samples = []
+    for index in range(calls):
+        t0 = time.monotonic()
+        result = engine.recall(queries[index % len(queries)], profile_id=profile, limit=limit, fast=True)
+        samples.append({"ms": round((time.monotonic() - t0) * 1000), "reranker_status": result.reranker_status,
+                        "mode": getattr(result, "retrieval_mode", None)})
+    warm_after = None
+    while time.monotonic() - started < warm_limit_s + sum(s["ms"] for s in samples) / 1000:
+        result = engine.recall(queries[0], profile_id=profile, limit=limit, fast=True)
+        if getattr(result, "reranker_applied", False):
+            warm_after = round(time.monotonic() - started, 1)
+            break
+        time.sleep(1)
+    times = [s["ms"] for s in samples]
+    deadline_ok = max(times) < 3000 and not any("degrad" in str(s["mode"]).lower() for s in samples)
+    return {"profile": profile, "killed_pids": killed, "calls": samples, "max_ms": max(times),
+            "p50_ms": statistics.median(times), "reranker_warm_again_after_s": warm_after,
+            "G1_pass": bool(deadline_ok and warm_after is not None and warm_after <= warm_limit_s)}
 
 
 # --------------------------------------------------------------------------- contention
@@ -388,7 +439,7 @@ def assert_sqlite_vec_only(engine) -> None:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("mode", choices=["snapshot", "quiet", "contention", "scale"])
+    parser.add_argument("mode", choices=["snapshot", "quiet", "contention", "scale", "coldstart"])
     parser.add_argument("--root", required=True, type=Path, help="isolated benchmark store root")
     parser.add_argument("--source", type=Path, default=LIVE_ROOT, help="store to snapshot (read-only)")
     parser.add_argument("--profiles", nargs="+", default=["default"])
@@ -417,7 +468,8 @@ def main(argv: list[str] | None = None) -> int:
             scale_clone(root, args.factor, args.hopfield_unlimited)
             scale_info = assert_scale_manifest(root)
         load = BackgroundLoad(root, cpu_threads=args.cpu_threads, duty=args.duty) if args.mode == "contention" else None
-        report = measure(root, args.profiles, args.rounds, queries, args.limit, load, args.max_seconds)
+        report = measure(root, args.profiles, args.rounds, queries, args.limit, load, args.max_seconds,
+                         coldstart=args.mode == "coldstart")
         report["mode"] = args.mode
         if scale_info:
             report["scale"] = scale_info
