@@ -26,18 +26,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from superlocalmemory.infra import proc_memory
+from superlocalmemory.infra import proc_memory, worker_roles
 from superlocalmemory.infra.data_root import state_path
 
 logger = logging.getLogger("superlocalmemory.health_monitor")
 
-# Command-line marker of the picture worker, which has its own memory cap.
-_PICTURE_IDENTIFIER = "multimodal_worker.py"
-_RERANKER_IDENTIFIER = "superlocalmemory.core.reranker_worker"
 #: What memory pressure releases, least harm first: the picture worker serves only
 #: pictures and documents; without the reranker, recall keeps its fusion order.
 #: The embedder is never released here (it pauses itself, ``core.embedding_memory``).
-_PRESSURE_RELEASE_ORDER = (_PICTURE_IDENTIFIER, _RERANKER_IDENTIFIER)
+#: Workers are matched by ROLE (the marker set at spawn, ``infra.worker_roles``), never by a
+#: substring of a truncated command line.
+_PRESSURE_RELEASE_ORDER = worker_roles.PRESSURE_RELEASE_ORDER
 #: Seconds a released worker gets to exit before it is killed (routing only).
 _STOP_GRACE_S = 3.0
 
@@ -248,11 +247,13 @@ class HealthMonitor:
         for child in proc.children(recursive=True):
             try:
                 cmdline = " ".join(child.cmdline()).lower()
-                if any(ident in cmdline for ident in self._WORKER_IDENTIFIERS):
+                role = worker_roles.role_of(child, cmdline)  # the FULL command line, never a cut one
+                if role is not None or any(ident in cmdline for ident in self._WORKER_IDENTIFIERS):
                     slm_workers.append({
                         "pid": child.pid,
                         "rss_mb": round(proc_memory.process_memory_mb(child.pid), 1),
-                        "cmdline": cmdline[:200],
+                        "role": role,
+                        "cmdline": cmdline[:200],  # for logs only: nothing decides on it
                     })
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
@@ -273,7 +274,7 @@ class HealthMonitor:
         cap_mb = media_models.watchdog_limit_mb(media_models.DEFAULT_RSS_LIMIT_MB)
         return [
             w for w in slm_workers
-            if not (_PICTURE_IDENTIFIER in w["cmdline"] and 0 < cap_mb and w["rss_mb"] <= cap_mb)
+            if not (worker_roles.role_of_entry(w) == worker_roles.PICTURE and 0 < cap_mb and w["rss_mb"] <= cap_mb)
         ]
 
     def _enforce_budget(self, total_rss_mb: float, counted: list[dict]) -> None:
@@ -284,7 +285,7 @@ class HealthMonitor:
             return
         non_embedder = [
             w for w in counted
-            if self._EMBEDDING_IDENTIFIER not in w["cmdline"]
+            if worker_roles.role_of_entry(w) != worker_roles.EMBEDDER
         ]
         candidate = (
             max(non_embedder, key=lambda w: w["rss_mb"])
@@ -314,8 +315,8 @@ class HealthMonitor:
         reading = reading if reading is not None else memory_pressure.reading()
         if not reading.pressed:
             return None
-        for ident in _PRESSURE_RELEASE_ORDER:
-            target = next((w for w in slm_workers if ident in w["cmdline"]), None)
+        for role in _PRESSURE_RELEASE_ORDER:
+            target = next((w for w in slm_workers if worker_roles.role_of_entry(w) == role), None)
             if target is None:
                 continue
             logger.warning("Memory pressure (%s): releasing worker PID %d (%.0f MB)",

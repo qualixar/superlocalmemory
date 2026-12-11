@@ -806,6 +806,8 @@ class EmbeddingService:
                 # so there is no collision risk and full parallelism is safe.
                 "OMP_NUM_THREADS": str(os.cpu_count() or 4),
             }
+            from superlocalmemory.infra import worker_roles
+            env = worker_roles.with_role(env, worker_roles.EMBEDDER)  # the spawn marker the health monitor reads
             from superlocalmemory.core.platform_utils import popen_platform_kwargs
             self._worker_proc = subprocess.Popen(
                 [sys.executable, "-m", worker_module],

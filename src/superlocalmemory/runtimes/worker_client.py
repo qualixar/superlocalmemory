@@ -147,7 +147,9 @@ class MediaWorkerClient(MediaEmbedderPort):
             env.pop("SLM_MEDIA_WORKER_FAKE", None)
         env.pop(worker_limits.DATA_LIMIT_ENV, None)  # only the value computed here, never one inherited
         env.update(worker_limits.data_limit_env(self.rss_limit_mb))
-        return env
+        from superlocalmemory.infra import worker_roles
+
+        return worker_roles.with_role(env, worker_roles.PICTURE)  # the spawn marker the health monitor reads
 
     def _spawn(self) -> None:
         root = Path(self._env.root)
