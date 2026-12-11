@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -1366,6 +1367,174 @@ def load_deployment_config(
             config_toml_path, exc,
         )
         return DEPLOYMENT_ENTERPRISE
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics Config (4.2.37)
+# ---------------------------------------------------------------------------
+#
+# One switch, ``diagnostics.level``, decides how much bookkeeping a store keeps.
+# ``standard`` (the default) keeps everything recall and remember READ and drops
+# what is redundant or purely diagnostic; ``full`` keeps all of it, as 4.2.36
+# did. Named overrides change one item and leave the rest on the level.
+#
+# Where it is set, highest first: ``SLM_DIAGNOSTICS_LEVEL`` /
+# ``SLM_DIAGNOSTICS_<ITEM>`` in the environment, then the ``diagnostics``
+# section of config.json, then the level's own value. Anything unreadable falls
+# back to the next source and, for the level itself, to ``standard``: a typo
+# never turns heavier bookkeeping on (nor, for an item, loosens a limit).
+#
+# Writers read it through :func:`load_diagnostics_config`, which re-reads the
+# file only when its modification time changes, so asking on every save is one
+# ``stat`` call.
+
+DIAGNOSTICS_LEVELS = ("standard", "full")
+_DIAGNOSTICS_ENV = "SLM_DIAGNOSTICS_"
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+@dataclass(frozen=True)
+class DiagnosticsConfig:
+    """What bookkeeping this store keeps, resolved from level + overrides.
+
+    A ``0`` in a count means "no limit" (``log_cap_mb``, ``artifact_versions_keep``)
+    or "never" (``tool_events_slim_days``).
+    """
+
+    level: str = "standard"
+    #: ``fact``: lineage only for facts (recall reads it). ``all``: every kind.
+    lineage_scope: str = "fact"
+    #: Days after which a tool event's long text is emptied; 0 = never.
+    tool_events_slim_days: int = 30
+    #: ``file``: repair undo snapshots under ``backups/undo/``. ``db``: in memory.db.
+    undo_storage: str = "file"
+    undo_expiry_days: int = 14
+    #: Versions kept per derived artifact; 0 = unlimited.
+    artifact_versions_keep: int = 20
+    #: ``security``: erasure, delete, permission change, export. ``all``: everything.
+    audit_scope: str = "security"
+    log_level: str = "WARNING"
+    #: ``on_change``: the periodic health line only when it differs. ``always``.
+    log_health_line: str = "on_change"
+    #: Total size cap over the logs folder in MB; 0 = rotation only.
+    log_cap_mb: int = 50
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+_DIAGNOSTICS_PRESETS: dict[str, DiagnosticsConfig] = {
+    "standard": DiagnosticsConfig(),
+    "full": DiagnosticsConfig(
+        level="full", lineage_scope="all", tool_events_slim_days=0,
+        undo_storage="db", undo_expiry_days=90, artifact_versions_keep=0,
+        audit_scope="all", log_level="INFO", log_health_line="always", log_cap_mb=0,
+    ),
+}
+
+
+def _choice(*allowed: str):
+    def check(value: object) -> str | None:
+        text = value.strip() if isinstance(value, str) else ""
+        text = text.upper() if allowed == _LOG_LEVELS else text.lower()
+        return text if text in allowed else None
+    return check
+
+
+def _whole_number(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+#: item name -> how a value for it is validated (a ``None`` result = unusable).
+_DIAGNOSTICS_ITEMS = {
+    "lineage_scope": _choice("fact", "all"),
+    "tool_events_slim_days": _whole_number,
+    "undo_storage": _choice("file", "db"),
+    "undo_expiry_days": _whole_number,
+    "artifact_versions_keep": _whole_number,
+    "audit_scope": _choice("security", "all"),
+    "log_level": _choice(*_LOG_LEVELS),
+    "log_health_line": _choice("on_change", "always"),
+    "log_cap_mb": _whole_number,
+}
+
+
+def resolve_diagnostics(section: object, environ: Mapping[str, str] | None = None,
+                        ) -> DiagnosticsConfig:
+    """Level and overrides from the environment, then ``section``, then the level."""
+    env = os.environ if environ is None else environ
+    fields = section if isinstance(section, dict) else {}
+    level = "standard"
+    for raw in (env.get(_DIAGNOSTICS_ENV + "LEVEL"), fields.get("level")):
+        picked = _choice(*DIAGNOSTICS_LEVELS)(raw)
+        if picked is not None:
+            level = picked
+            break
+    resolved = _DIAGNOSTICS_PRESETS[level].as_dict()
+    for item, check in _DIAGNOSTICS_ITEMS.items():
+        for raw in (env.get(_DIAGNOSTICS_ENV + item.upper()), fields.get(item)):
+            if raw is None:
+                continue
+            value = check(raw)
+            if value is not None:
+                resolved[item] = value
+                break
+    return DiagnosticsConfig(**resolved)
+
+
+_DIAGNOSTICS_FILE_CACHE: dict[str, tuple[int, int, dict]] = {}
+
+
+def _diagnostics_section(path: Path) -> dict:
+    """The ``diagnostics`` object of ``path``, re-read only when the file changed."""
+    key = str(path)
+    try:
+        stat = path.stat()
+    except OSError:
+        _DIAGNOSTICS_FILE_CACHE.pop(key, None)
+        return {}
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _DIAGNOSTICS_FILE_CACHE.get(key)
+    if cached is not None and cached[:2] == stamp:
+        return cached[2]
+    section: dict = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        found = data.get("diagnostics") if isinstance(data, dict) else None
+        section = dict(found) if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        section = {}
+    _DIAGNOSTICS_FILE_CACHE[key] = (*stamp, section)
+    return section
+
+
+def load_diagnostics_config(base_dir: Path | str | None = None) -> DiagnosticsConfig:
+    """This store's diagnostics settings. Never raises: unreadable means ``standard``."""
+    try:
+        root = Path(base_dir) if base_dir is not None else _runtime_base_dir()
+        return resolve_diagnostics(_diagnostics_section(root / "config.json"))
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must never stop a save
+        logger.warning("diagnostics config unreadable (%s); using standard", exc)
+        return _DIAGNOSTICS_PRESETS["standard"]
+
+
+def diagnostics_for_db(db: object) -> DiagnosticsConfig:
+    """The settings of the store ``db`` belongs to (its folder's config.json).
+
+    A database handle that does not say where it lives (a bare ``sqlite3``
+    connection) is read against the process's own data root.
+    """
+    path = getattr(db, "db_path", None)
+    try:
+        return load_diagnostics_config(Path(path).parent if path else None)
+    except TypeError:
+        return load_diagnostics_config()
 
 
 # ---------------------------------------------------------------------------
