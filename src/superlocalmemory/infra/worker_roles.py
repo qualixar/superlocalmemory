@@ -23,7 +23,8 @@ EMBEDDER = "embedder"
 RERANKER = "reranker"
 RECALL = "recall"
 PICTURE = "picture"
-ROLES = (EMBEDDER, RERANKER, RECALL, PICTURE)
+BGWORKER = "bgworker"
+ROLES = (EMBEDDER, RERANKER, RECALL, PICTURE, BGWORKER)
 
 # Lower-cased fragments of a worker's FULL command line (never a truncated one).
 _CMDLINE_FRAGMENTS: dict[str, tuple[str, ...]] = {
@@ -31,11 +32,14 @@ _CMDLINE_FRAGMENTS: dict[str, tuple[str, ...]] = {
     RERANKER: ("superlocalmemory.core.reranker_worker",),
     RECALL: ("superlocalmemory.core.recall_worker",),
     PICTURE: ("multimodal_worker",),
+    BGWORKER: ("superlocalmemory.core.bgworker",),
 }
 
 #: What memory pressure releases, least harm first. The embedder is never in this list: it pauses
-#: itself (``core.embedding_memory``) and recall cannot run without it.
-PRESSURE_RELEASE_ORDER = (PICTURE, RERANKER)
+#: itself (``core.embedding_memory``) and recall cannot run without it. The background worker goes
+#: before the reranker: recall without background jobs loses nothing, recall without the reranker
+#: loses ranking quality (and the supervisor restarts the worker once the machine has been calm).
+PRESSURE_RELEASE_ORDER = (PICTURE, BGWORKER, RERANKER)
 
 
 def with_role(env: Mapping[str, str], role: str) -> dict[str, str]:
