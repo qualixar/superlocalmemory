@@ -1783,6 +1783,28 @@ class DatabaseManager:
             from superlocalmemory.media.generation import bump_generation
             bump_generation()
 
+    def update_langevin_positions(self, rows: Sequence[tuple[str, Any]], *, chunk: int = 500) -> int:
+        """Write many ``langevin_position`` values, ``chunk`` facts per transaction.
+
+        The same statement and the same encoding as ``update_fact(fact_id, {"langevin_position": p})``, which
+        maintenance used to call once per fact: about 50,000 transactions, each opening and closing its own
+        connection, for one pass over a 55k-fact store. ``langevin_position`` is not a column a projection is
+        derived from, so (as there) nothing is queued. Returns the number of rows given.
+        """
+        written = 0
+        for start in range(0, len(rows), chunk):
+            batch = rows[start:start + chunk]
+
+            def _write(batch: Sequence[tuple[str, Any]] = batch) -> None:
+                for fact_id, position in batch:
+                    value = json.dumps(position) if isinstance(position, (list, dict)) else position
+                    self.execute("UPDATE atomic_facts SET langevin_position = ? WHERE fact_id = ?",
+                                 (value, fact_id))
+
+            self._atomically(_write)
+            written += len(batch)
+        return written
+
     def delete_fact(self, fact_id: str, profile_id: str | None = None) -> None:
         """Hard-delete a fact.
 

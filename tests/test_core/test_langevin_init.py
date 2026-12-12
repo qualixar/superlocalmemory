@@ -232,7 +232,11 @@ class TestMaintenanceBackfill:
         counts = run_maintenance(db, config, "default")
 
         assert counts["langevin_backfilled"] == 2
-        assert db.update_fact.call_count >= 2  # backfill + batch step
+        # Positions are written a chunk at a time now (update_langevin_positions); what must hold is that
+        # both seeded facts had their position persisted, by whichever method wrote it.
+        written = {fid for call in db.update_langevin_positions.call_args_list for fid, _pos in call.args[0]}
+        written |= {call.args[0] for call in db.update_fact.call_args_list}
+        assert {"f1", "f2"} <= written
 
     def test_skips_already_positioned_facts_in_backfill(self) -> None:
         """Facts with existing langevin_position should NOT be re-backfilled."""

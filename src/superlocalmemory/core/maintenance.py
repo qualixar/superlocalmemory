@@ -95,23 +95,42 @@ def _persist_lifecycle(
         return 0
     from superlocalmemory.core.lifecycle_state import set_fact_lifecycle_zone
 
-    for fact_id, _lifecycle, position in updates:
-        if position is not None:
-            db.update_fact(fact_id, {"langevin_position": position})
-
-    by_zone: dict[str, list[str]] = {}
-    for fact_id, lifecycle, _position in updates:
-        by_zone.setdefault(str(lifecycle), []).append(fact_id)
-
+    # A chunk at a time, each one short transaction. The callers hand this tens of thousands of facts per
+    # pass: one transaction and one connection per fact took 194 s of a 288 s pass on a 55k-fact store, and a
+    # single IN-list of every fact of a zone fails where SQLite allows few variables (the pass logs a
+    # warning and the tiers are silently not written).
     written = 0
-    for zone, fact_ids in by_zone.items():
-        try:
-            written += set_fact_lifecycle_zone(
-                db, fact_ids, zone, profile_id=profile_id,
-            )
-        except Exception as exc:  # noqa: BLE001 -- maintenance is best-effort
-            logger.warning("lifecycle persist failed for %s: %s", zone, exc)
+    for start in range(0, len(updates), _PERSIST_CHUNK):
+        chunk = updates[start:start + _PERSIST_CHUNK]
+        positions = [(fact_id, position) for fact_id, _lifecycle, position in chunk if position is not None]
+        if positions:
+            _write_positions(db, positions)
+        by_zone: dict[str, list[str]] = {}
+        for fact_id, lifecycle, _position in chunk:
+            by_zone.setdefault(str(lifecycle), []).append(fact_id)
+        for zone, fact_ids in by_zone.items():
+            try:
+                written += set_fact_lifecycle_zone(
+                    db, fact_ids, zone, profile_id=profile_id,
+                )
+            except Exception as exc:  # noqa: BLE001 -- maintenance is best-effort
+                logger.warning("lifecycle persist failed for %s: %s", zone, exc)
     return written
+
+
+#: Facts written per transaction by ``_persist_lifecycle``.
+_PERSIST_CHUNK = 500
+
+
+def _write_positions(db: object, positions: "list[tuple[str, object]]") -> None:
+    """Many Langevin positions in a few transactions; one ``update_fact`` each on a store without the batch
+    method (the small test doubles)."""
+    batch = getattr(db, "update_langevin_positions", None)
+    if callable(batch):
+        batch(positions)
+        return
+    for fact_id, position in positions:
+        db.update_fact(fact_id, {"langevin_position": position})
 
 
 def close_stale_sessions(
@@ -336,6 +355,7 @@ def run_maintenance(
 
             damaged_positions = damaged_ids(db, "atomic_facts", "fact_id", profile_id,
                                             "langevin_position")
+            seeded: list[tuple[str, str, object]] = []
             for f in facts:
                 if f.langevin_position is not None:
                     continue
@@ -360,11 +380,13 @@ def run_maintenance(
                 lifecycle = langevin_lifecycle(
                     f.access_count, age_days, f.importance, tier_curve,
                 )
-                _persist_lifecycle(
-                    db, profile_id, [(f.fact_id, lifecycle, position)],
-                )
+                seeded.append((f.fact_id, lifecycle, position))
+                if len(seeded) >= _PERSIST_CHUNK:
+                    _persist_lifecycle(db, profile_id, seeded)
+                    seeded = []
                 f.langevin_position = position  # update in-memory for step 1b
                 backfilled += 1
+            _persist_lifecycle(db, profile_id, seeded)
 
             counts["langevin_backfilled"] = backfilled
             if backfilled:
@@ -418,6 +440,7 @@ def run_maintenance(
                 base_temperature=config.math.langevin_temperature,
             )
             coupled_count = 0
+            coupled_updates: list[tuple[str, str, object]] = []
 
             for f in facts:
                 if f.langevin_position is None or f.fisher_variance is None:
@@ -444,11 +467,13 @@ def run_maintenance(
                         "importance": f.importance,
                     }], tier_curve)
                     new_pos, lifecycle = coupled["position"], coupled["lifecycle"]
-                    _persist_lifecycle(
-                        db, profile_id, [(f.fact_id, lifecycle, new_pos)],
-                    )
+                    coupled_updates.append((f.fact_id, lifecycle, new_pos))
+                    if len(coupled_updates) >= _PERSIST_CHUNK:
+                        _persist_lifecycle(db, profile_id, coupled_updates)
+                        coupled_updates = []
                     coupled_count += 1
 
+            _persist_lifecycle(db, profile_id, coupled_updates)
             counts["fisher_coupled"] = coupled_count
         except Exception as exc:
             logger.warning("Fisher-Langevin coupling failed: %s", exc)
@@ -567,6 +592,7 @@ def run_maintenance(
             }
 
             elc_count = 0
+            zone_changes: list[tuple[str, str, object]] = []
             for f in facts:
                 if f.fisher_variance is None or f.langevin_position is None:
                     continue
@@ -603,7 +629,11 @@ def run_maintenance(
                 )
                 if zone == current_zone:
                     continue
-                _persist_lifecycle(db, profile_id, [(f.fact_id, zone, None)])
+                zone_changes.append((f.fact_id, zone, None))
+                if len(zone_changes) >= _PERSIST_CHUNK:
+                    _persist_lifecycle(db, profile_id, zone_changes)
+                    zone_changes = []
+            _persist_lifecycle(db, profile_id, zone_changes)
             counts["ebbinghaus_coupled"] = elc_count
         except Exception as exc:
             logger.warning("Ebbinghaus-Langevin coupling failed: %s", exc)

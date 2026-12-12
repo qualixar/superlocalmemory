@@ -362,6 +362,15 @@ def _already_summarised(
     return False
 
 
+def _entity_ids_of(raw: object) -> set[str]:
+    """The entity ids in a fact's ``canonical_entities_json`` (a JSON list of strings); none when it is not."""
+    try:
+        value = json.loads(raw) if isinstance(raw, (str, bytes)) else None
+    except (ValueError, TypeError):
+        return set()
+    return {v for v in value if isinstance(v, str)} if isinstance(value, list) else set()
+
+
 def _find_consolidation_clusters(
     conn: sqlite3.Connection,
     profile_id: str,
@@ -369,51 +378,52 @@ def _find_consolidation_clusters(
 ) -> list[tuple[str, str, list[str]]]:
     """Find entities with clusters of warm/cold facts ready for consolidation.
 
-    Uses JSON-boundary quoting on entity_id to prevent substring false positives.
-    Both outer count and inner fact query are scoped to profile_id.
+    One pass over the profile's warm or cold, unpinned facts, counting each fact under every entity its
+    ``canonical_entities_json`` names (and which exists in ``canonical_entities``). The query this replaces
+    joined every entity to every fact with ``LIKE '%"entity_id"%'``: 22,011 entities x 24,143 facts, about half a
+    billion substring tests, 72 s on a 55k-fact store, and a LIKE that is case-insensitive and treats ``_`` and
+    ``%`` in an id as wildcards. An entity qualifies with at least ``_MIN_CLUSTER_SIZE`` such facts; the largest
+    ``max_clusters`` are taken (ties by entity id), each with its ``_MAX_CLUSTER_SIZE`` best facts by
+    confidence, then recency.
     """
     c = conn.cursor()
+    names = {
+        row["entity_id"]: row["canonical_name"]
+        for row in c.execute(
+            "SELECT entity_id, canonical_name FROM canonical_entities WHERE profile_id = ?",
+            (profile_id,),
+        )
+    }
+    if not names:
+        return []
 
-    # Find entities with many non-active, non-pinned facts
-    # Uses '%" entity_id "%' pattern for JSON boundary matching
-    entities = c.execute("""
-        SELECT ce.entity_id, ce.canonical_name, COUNT(af.fact_id) as fact_count
-        FROM canonical_entities ce
-        JOIN atomic_facts af
-          ON af.canonical_entities_json LIKE '%"' || ce.entity_id || '"%'
-         AND af.profile_id = ?
-        WHERE ce.profile_id = ?
+    members: dict[str, list[tuple[float, str, str]]] = {}
+    for row in c.execute(
+        """
+        SELECT af.fact_id, af.confidence, af.created_at, af.canonical_entities_json
+        FROM atomic_facts af
+        WHERE af.profile_id = ?
           AND af.lifecycle IN ('warm', 'cold')
           AND af.fact_id NOT IN (
             SELECT fact_id FROM pinned_facts WHERE profile_id = ?
           )
-        GROUP BY ce.entity_id
-        HAVING COUNT(af.fact_id) >= ?
-        ORDER BY COUNT(af.fact_id) DESC
-        LIMIT ?
-    """, (profile_id, profile_id, profile_id, _MIN_CLUSTER_SIZE,
-          max_clusters)).fetchall()
+        """,
+        (profile_id, profile_id),
+    ):
+        rank = (row["confidence"] if row["confidence"] is not None else 0.0, row["created_at"] or "")
+        for eid in _entity_ids_of(row["canonical_entities_json"]):
+            if eid in names:
+                members.setdefault(eid, []).append((rank[0], rank[1], row["fact_id"]))
 
+    ready = sorted(
+        (eid for eid, facts in members.items() if len(facts) >= _MIN_CLUSTER_SIZE),
+        key=lambda eid: (-len(members[eid]), eid),
+    )[:max_clusters]
     clusters = []
-    for entity in entities:
-        eid = entity["entity_id"]
-        facts = c.execute("""
-            SELECT af.fact_id FROM atomic_facts af
-            WHERE af.canonical_entities_json LIKE ?
-              AND af.profile_id = ?
-              AND af.lifecycle IN ('warm', 'cold')
-              AND af.fact_id NOT IN (
-                SELECT fact_id FROM pinned_facts WHERE profile_id = ?
-              )
-            ORDER BY af.confidence DESC, af.created_at DESC
-            LIMIT ?
-        """, (f'%"{eid}"%', profile_id, profile_id,
-              _MAX_CLUSTER_SIZE)).fetchall()
-
-        fact_ids = [f["fact_id"] for f in facts]
-        if len(fact_ids) >= _MIN_CLUSTER_SIZE:
-            clusters.append((eid, entity["canonical_name"], fact_ids))
-
+    for eid in ready:
+        facts = sorted(members[eid], key=lambda t: t[2])  # fact id first, so ties are settled the same way
+        facts.sort(key=lambda t: (t[0], t[1]), reverse=True)
+        clusters.append((eid, names[eid], [t[2] for t in facts[:_MAX_CLUSTER_SIZE]]))
     return clusters
 
 
