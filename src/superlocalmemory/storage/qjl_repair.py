@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from superlocalmemory.math.qjl import _HEADER, _VERSION, _unpack_payload
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import decode_embedding
 
 if TYPE_CHECKING:
@@ -69,7 +70,8 @@ def _original_snapshot(db: DatabaseManager | sqlite3.Connection, fact_id: str,
     """Keep the exact stored source alongside the vector decoded from it."""
     try:
         rows = list(db.execute(
-            "SELECT embedding FROM atomic_facts WHERE fact_id=? AND profile_id=?",
+            f"SELECT {_fv.col_expr(db, 'embedding')} AS embedding FROM atomic_facts "
+            "WHERE fact_id=? AND profile_id=?",
             (fact_id, profile_id)))
         source = rows[0]["embedding"] if rows else None
         vector = decode_embedding(source, fact_id=fact_id)
@@ -115,7 +117,7 @@ def _repair_one(db: DatabaseManager, store: QuantizedEmbeddingStore,
             "UPDATE polar_embeddings SET qjl_bits=? WHERE fact_id=? AND profile_id=? "
             "AND radius=? AND angle_indices=? AND qjl_bits IS ? AND bit_width=? "
             "AND EXISTS (SELECT 1 FROM atomic_facts WHERE fact_id=? AND profile_id=? "
-            "AND embedding IS ?) RETURNING fact_id",
+            f"AND {_fv.col_expr(db, 'embedding')} IS ?) RETURNING fact_id",
             (payload, row["fact_id"], profile_id, qe.radius, qe.angle_indices,
              row["qjl_bits"], qe.bit_width, row["fact_id"], profile_id, source))
         if not updated:

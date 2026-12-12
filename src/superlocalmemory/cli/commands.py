@@ -18,6 +18,8 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 
+from superlocalmemory.storage import fact_vectors as _fv
+
 logger = logging.getLogger(__name__)
 
 
@@ -2985,7 +2987,7 @@ def cmd_health(args: Namespace) -> None:
             with memory_read(db_path) as conn:
                 row = conn.execute(
                     "SELECT COUNT(*), "
-                    "SUM(CASE WHEN fisher_mean IS NOT NULL THEN 1 ELSE 0 END), "
+                    f"SUM(CASE WHEN {_fv.col_expr(conn, 'fisher_mean')} IS NOT NULL THEN 1 ELSE 0 END), "
                     "SUM(CASE WHEN langevin_position IS NOT NULL THEN 1 ELSE 0 END) "
                     "FROM atomic_facts WHERE profile_id = ?",
                     (config.active_profile,),

@@ -18,6 +18,7 @@ from superlocalmemory.core.admission import admits
 from superlocalmemory.core.operation_request import OperationKind
 from superlocalmemory.mcp.shared import authorize_mcp_mutation
 from superlocalmemory.mcp.tool_hints import READ_ONLY, SETS
+from superlocalmemory.storage import fact_vectors as _fv
 
 logger = logging.getLogger(__name__)
 
@@ -246,7 +247,7 @@ def register_v3_tools(server, get_engine: Callable) -> None:
             if fact_count > 0:
                 rows = engine._db.execute(
                     "SELECT COUNT(*) AS c FROM atomic_facts "
-                    "WHERE profile_id = ? AND fisher_mean IS NOT NULL",
+                    f"WHERE profile_id = ? AND {_fv.col_expr(engine._db, 'fisher_mean')} IS NOT NULL",
                     (pid,),
                 )
                 fisher_facts = int(dict(rows[0])["c"]) if rows else 0

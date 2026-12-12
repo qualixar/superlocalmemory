@@ -50,6 +50,8 @@ from typing import Any
 
 import numpy as np
 
+from superlocalmemory.storage import fact_vectors as _fv
+
 logger = logging.getLogger(__name__)
 
 TABLE = "fact_hub_baseline"
@@ -315,9 +317,10 @@ def compute_for_facts(db: Any, embedder: Any, fact_ids: Sequence[str]) -> int:
         if space is None or not table_ready(db):
             return 0
         marks = ",".join("?" for _ in fact_ids)
+        expr = _fv.col_expr(db, "embedding")
         found = db.execute(
-            f"SELECT fact_id, profile_id, embedding FROM atomic_facts "
-            f"WHERE fact_id IN ({marks}) AND embedding IS NOT NULL", tuple(fact_ids))
+            f"SELECT fact_id, profile_id, {expr} AS embedding FROM atomic_facts "
+            f"WHERE fact_id IN ({marks}) AND {expr} IS NOT NULL", tuple(fact_ids))
         return _compute_rows(db, embedder, space, found)
     except Exception as exc:
         logger.debug("hub baseline at save skipped: %s", exc)
@@ -358,10 +361,11 @@ def read(db: Any, fact_ids: Sequence[str], space: str | None) -> dict[str, tuple
 def pending(db: Any, space: str, limit: int, after_rowid: int = 0) -> list:
     """Facts with a vector but no baseline for this space and probe version,
     after ``after_rowid`` (the pass's cursor)."""
+    expr = _fv.col_expr(db, "embedding", table="af")
     return db.execute(
-        f"SELECT af.rowid AS rid, af.fact_id, af.profile_id, af.embedding FROM atomic_facts af "
+        f"SELECT af.rowid AS rid, af.fact_id, af.profile_id, {expr} AS embedding FROM atomic_facts af "
         f"LEFT JOIN {TABLE} b ON b.fact_id = af.fact_id AND b.space = ? "
-        "AND b.probe_version = ? WHERE af.embedding IS NOT NULL AND b.fact_id IS NULL "
+        f"AND b.probe_version = ? WHERE {expr} IS NOT NULL AND b.fact_id IS NULL "
         "AND af.rowid > ? ORDER BY af.rowid LIMIT ?",
         (space, PROBE_SET_VERSION, int(after_rowid), int(limit)))
 

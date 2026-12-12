@@ -100,3 +100,26 @@ def test_the_hopfield_projection_and_the_index_builder_see_the_same_vectors_afte
     assert [f for f, _ in after_proj] == [f for f, _ in before_proj]
     assert all(list(a) == list(b) for (_, a), (_, b) in zip(after_proj, before_proj, strict=True))
     assert after_ids == before_ids and after_matrix == before_matrix
+
+
+def test_the_backfill_does_not_see_a_split_fact_as_missing_its_embedding(store) -> None:
+    """If it did, the first backfill after the move would re-embed the whole store."""
+    from superlocalmemory.storage import embedding_migrator
+
+    db, path = store
+    before = embedding_migrator._count_null_embeddings(db, "default", False)
+    assert before == 1  # only "bare"
+    _split(path)
+    assert embedding_migrator._count_null_embeddings(db, "default", False) == before
+
+
+def test_a_mutation_snapshot_of_a_split_fact_still_carries_its_vectors(store) -> None:
+    from superlocalmemory.core.remember_runtime import _fact_row
+
+    db, path = store
+    inline = _fact_row(db, "f1", "default")
+    _split(path)
+    split = _fact_row(db, "f1", "default")
+    for column in ("embedding", "fisher_mean", "fisher_variance"):
+        assert inline[column] is not None
+        assert split[column] == inline[column]
