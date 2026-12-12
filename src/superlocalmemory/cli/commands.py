@@ -134,9 +134,10 @@ def _cmd_db_dispatch(args: Namespace) -> None:
             sys.exit(rc)
         return
     if sub in ("restore-points", "restore", "prepare-downgrade", "restore-inline-vectors", "fidelity",
-               "integrity", "repair", "repair-entities"):
-        from superlocalmemory.cli import fidelity_cmd, integrity_cmd, upgrade_cmd
-        handler = {"restore-points": upgrade_cmd.cmd_db_restore_points,
+               "integrity", "repair", "repair-entities", "size", "vacuum"):
+        from superlocalmemory.cli import compaction_cmd, fidelity_cmd, integrity_cmd, upgrade_cmd
+        handler = {"size": compaction_cmd.cmd_db_size, "vacuum": compaction_cmd.cmd_db_vacuum,
+                   "restore-points": upgrade_cmd.cmd_db_restore_points,
                    "restore": upgrade_cmd.cmd_db_restore, "fidelity": fidelity_cmd.cmd_db_fidelity,
                    "integrity": integrity_cmd.cmd_db_integrity, "repair": integrity_cmd.cmd_db_repair,
                    "repair-entities": integrity_cmd.cmd_db_repair_entities,
@@ -4038,6 +4039,14 @@ def _cmd_doctor_checks(args: Namespace, state: dict) -> None:
         except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
             _check("QJL sketches", "WARN", f"could not inspect QJL sketches: {exc}",
                    "Run `slm quantize --dry-run --json`")
+
+    if db_path.exists():
+        try:
+            from superlocalmemory.cli.doctor_storage import space_finding
+
+            _check("Storage space", *space_finding(db_path))
+        except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
+            _check("Storage space", "WARN", f"could not measure the memory store: {exc}")
 
     _stage("PEP 668 / Install method")
     # 11. PEP 668 advisory (only for the system Python; a venv is exempt)

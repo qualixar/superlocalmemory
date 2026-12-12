@@ -170,6 +170,13 @@ def _rows(path: Path) -> list[sqlite3.Row]:
     return found
 
 
+@pytest.fixture(autouse=True)
+def _no_host_memory_pressure(monkeypatch):
+    """``PostSessionTrigger.scan`` returns nothing while the HOST is short of memory, which four busy test
+    workers can cause; what this module compares is what the miners learn, not the machine's memory."""
+    monkeypatch.setattr("superlocalmemory.evolution.triggers._check_memory_pressure", lambda: False)
+
+
 class TestTheMinersLearnTheSameThing:
     def test_the_fixture_gives_the_miners_something_to_learn(self, tmp_path) -> None:
         _, learned, _ = _compare(tmp_path)

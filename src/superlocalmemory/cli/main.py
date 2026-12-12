@@ -451,6 +451,16 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     db_downgrade_p.add_argument("--cancel", action="store_true",
                                 help="Cancel a prepared downgrade")
     db_downgrade_p.add_argument("--json", action="store_true", help="Output JSON")
+    db_size_p = db_sub.add_parser(
+        "size", help="Where the space in your memory store goes, table by table, and what is growing",
+    )
+    db_size_p.add_argument("--json", action="store_true", help="Output JSON")
+    db_vacuum_p = db_sub.add_parser(
+        "vacuum",
+        help="Rewrite the memory store once so unused space is returned (SLM must be stopped)",
+    )
+    db_vacuum_p.add_argument("--yes", action="store_true", help="Confirm without asking")
+    db_vacuum_p.add_argument("--json", action="store_true", help="Output JSON")
     db_restore_vec_p = db_sub.add_parser(
         "restore-inline-vectors",
         help="Put every memory's vectors back where the previous SLM version reads them "

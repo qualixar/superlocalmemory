@@ -629,6 +629,24 @@ class MaintenanceScheduler:
         except Exception as exc:  # noqa: BLE001
             self._record_step("vector move", False, str(exc))
 
+    #: Free pages handed back to the disk per maintenance cycle once a store has had its one-time rewrite.
+    _INCREMENTAL_VACUUM_PAGES = 512
+
+    def _incremental_vacuum_pass(self) -> None:
+        """Return free pages to the disk a few at a time (WP-7). Does nothing until ``slm db vacuum`` has put
+        the store in incremental mode, and nothing while a model switch is building a new space."""
+        try:
+            from superlocalmemory.storage import compaction, vector_parity
+
+            with self._db.raw_connection() as conn:
+                if not vector_parity.reindex_in_progress(conn):
+                    freed = compaction.incremental_vacuum(conn, self._INCREMENTAL_VACUUM_PAGES)
+                    if freed:
+                        logger.info("incremental vacuum: %d free pages returned to the disk", freed)
+            self._record_step("incremental vacuum", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("incremental vacuum", False, str(exc))
+
     def _diagnostics_retention_pass(self) -> None:
         """Bookkeeping that ``diagnostics.level`` bounds: old tool-event text, old undo rows.
 
@@ -915,6 +933,7 @@ class MaintenanceScheduler:
 
         self._diagnostics_retention_pass()
         self._vector_move_pass()
+        self._incremental_vacuum_pass()
 
         # V3.4.10: Check if auto-backup is due
         try:
