@@ -5,6 +5,34 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.37] — A large memory store stays fast and gets smaller
+
+**Upgrading changes the store.** Schema 86 is applied on first start. Vectors then move into their own table in the background, and redundant provenance rows are removed a few at a time. To return the freed space to the disk, stop SuperLocalMemory and run `slm db vacuum` once. To go back to 4.2.36, run `slm db restore-inline-vectors`, then `slm db backfill-lineage`, then `slm db prepare-downgrade`.
+
+### Changed
+
+- Vectors live in `fact_vectors`, so the memory table that every search reads is far smaller.
+- At the default `diagnostics.level` (`standard`), provenance is stored for facts and worked out on demand for graph edges, summaries, scenes and the search index.
+- Graph metrics run in a separate background process.
+- Recall no longer waits for a model worker to start.
+- The supersedes-chain collapse is bounded per pass and leaves very large hubs as they are.
+
+### Added
+
+- `slm db size`, `slm db vacuum`, `slm db prune-lineage`, `slm db backfill-lineage`, `slm db restore-inline-vectors`.
+- `GET /api/background/status` (full detail for whoever may manage the daemon).
+
+### Fixed
+
+- Maintenance holds the write lock for much less time.
+- A worker released under memory pressure is no longer counted as a crash.
+- A keychain that cannot be reached, or that refuses a secret, no longer leaves it in a plain file.
+- A model switch no longer fails, or leaves an old vector behind, when memories are saved or erased while it runs.
+
+### Known limits
+
+- A save's durable write can still take over 300 ms at the 95th percentile while maintenance runs.
+
 ## [4.2.36] — Deleting a profile works on a long-used data folder, and `llm.reasoning_effort`
 
 Nothing to migrate. A profile that could not be deleted before (HTTP 409 "no recorded decision for ...") can now be deleted.
