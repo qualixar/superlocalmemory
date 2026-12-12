@@ -56,13 +56,67 @@ def _store_with_facts(path: Path) -> None:
     conn.close()
 
 
-def test_a_failed_rewrite_is_not_undone_while_the_store_is_in_use(tmp_path: Path, monkeypatch) -> None:
+def test_a_save_cannot_slip_in_while_the_file_is_rewritten_and_survives_a_roll_back(tmp_path: Path,
+                                                                                monkeypatch) -> None:
     path = tmp_path / "memory.db"
     _store_with_facts(path)
-    monkeypatch.setattr(compaction, "rowids_preserved", lambda before, after: False)
-    with pytest.raises(compaction.CompactionError, match="nothing was put back"):
-        compaction.full_vacuum(path, safe_to_restore=lambda: False)
-    assert (tmp_path / "memory.db.pre-vacuum").exists()
+    outcomes: list[str] = []
+
+    def someone_saves(_message: str) -> None:
+        other = sqlite3.connect(path, timeout=0)
+        try:
+            other.execute("INSERT INTO atomic_facts VALUES ('late', 'saved during the rewrite')")
+            other.commit()
+            outcomes.append("saved")
+        except sqlite3.OperationalError:
+            outcomes.append("refused")
+        finally:
+            other.close()
+
+    monkeypatch.setattr(compaction, "rowids_preserved", lambda before, after: False)  # force the roll back
+    with pytest.raises(compaction.CompactionError, match="renumbered"):
+        compaction.full_vacuum(path, progress=someone_saves)
+    assert outcomes and set(outcomes) == {"refused"}, "a write accepted then would have been rolled away"
+    conn = sqlite3.connect(path)
+    assert conn.execute("SELECT count(*) FROM atomic_facts").fetchone()[0] == 50
+    assert conn.execute("PRAGMA quick_check").fetchone()[0] == "ok"
+    conn.close()
+    assert list((tmp_path / "backups").glob("*.db")) == []
+
+
+def test_the_rewrite_refuses_while_the_store_is_open_elsewhere(tmp_path: Path) -> None:
+    path = tmp_path / "memory.db"
+    _store_with_facts(path)
+    holder = sqlite3.connect(path)
+    holder.execute("PRAGMA journal_mode=WAL")
+    holder.execute("BEGIN")
+    holder.execute("SELECT count(*) FROM atomic_facts").fetchone()
+    try:
+        with pytest.raises(compaction.CompactionError, match="open in SuperLocalMemory or another program"):
+            compaction.full_vacuum(path)
+    finally:
+        holder.close()
+
+
+def test_the_safety_copy_of_a_killed_rewrite_is_where_erasure_looks(tmp_path: Path) -> None:
+    import subprocess
+
+    from superlocalmemory.infra.backup_obligations import scan_backup_snapshots
+
+    path = tmp_path / "memory.db"
+    conn = sqlite3.connect(path)
+    conn.execute("CREATE TABLE atomic_facts(fact_id TEXT PRIMARY KEY, profile_id TEXT, body TEXT)")
+    conn.execute("INSERT INTO atomic_facts VALUES ('f1', 'someone', 'private words')")
+    conn.commit()
+    conn.close()
+    child = ("import os, sys; from superlocalmemory.storage import compaction; "
+             "compaction.full_vacuum(sys.argv[1], progress=lambda m: m.startswith('rewriting') and os._exit(9))")
+    done = subprocess.run([sys.executable, "-c", child, str(path)], capture_output=True,
+                          env={**__import__("os").environ, "PYTHONPATH": str(Path(compaction.__file__).parents[2])},
+                          timeout=120)
+    assert done.returncode == 9, done.stderr
+    report = scan_backup_snapshots(tmp_path / "backups", "someone")
+    assert len(report.hits) + len(report.unreadable) == 1
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="pipes behave differently")

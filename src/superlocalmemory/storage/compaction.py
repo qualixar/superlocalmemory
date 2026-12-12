@@ -169,13 +169,29 @@ def needs_full_vacuum(report: dict[str, Any]) -> bool:
     return report["auto_vacuum"] != "incremental" or report["reclaimable_bytes"] >= RECLAIM_FLOOR_BYTES
 
 
-def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None,
-                safe_to_restore: Callable[[], bool] = lambda: True) -> VacuumResult:
-    """Rewrite the file once, in incremental mode. The caller guarantees nothing else is writing it.
+#: The safety copy a rewrite takes, in the folder erasure already searches, so a copy left by a killed run is
+#: never a copy of the store that nothing knows about.
+SAFETY_PREFIX = "pre-vacuum-"
 
-    Refuses without disk room or while a model switch is staging vectors. Verifies the result (integrity,
-    and that every fact kept its rowid, which the full-text index depends on) and puts the original back from
-    the copy it took if the check fails.
+
+def _take_the_store(conn: sqlite3.Connection) -> None:
+    """Hold SQLite's exclusive lock until ``conn`` closes: no other connection, in this process or another,
+    can read or write the file, so neither the safety copy nor a roll back can miss someone else's save."""
+    try:
+        conn.execute("PRAGMA locking_mode = EXCLUSIVE")
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute("COMMIT")
+    except sqlite3.OperationalError as exc:
+        raise CompactionError("the store is open in SuperLocalMemory or another program; stop it and run this "
+                              "again. Nothing was changed.") from exc
+
+
+def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None) -> VacuumResult:
+    """Rewrite the file once, in incremental mode, holding the store exclusively throughout.
+
+    Refuses without disk room, while anything else has the store open, or while a model switch is staging
+    vectors. Verifies the result (integrity, and that every fact kept its rowid, which the full-text index
+    depends on) and rolls back from its safety copy, through the same locked connection, if the check fails.
     """
     say = progress or (lambda _m: None)
     path = Path(db_path)
@@ -183,20 +199,25 @@ def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None =
     if not enough:
         raise CompactionError(
             f"not enough free disk space: {free:,} bytes free, {needed:,} needed. Nothing was changed.")
-    with closing(sqlite3.connect(str(path), timeout=120, isolation_level=None)) as conn:
+    folder = path.parent / "backups"
+    with closing(sqlite3.connect(str(path), timeout=30, isolation_level=None)) as conn:
         from superlocalmemory.storage import vector_parity
 
+        _take_the_store(conn)
         if vector_parity.reindex_in_progress(conn):
             raise CompactionError("a model switch is in progress; try again when it is over. Nothing was changed.")
         conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
         before_ids = rowid_map(conn) if _has(conn, "atomic_facts") else {}
-    before_bytes = path.stat().st_size
-    say("taking a safety copy first")
-    backup = path.with_name(path.name + ".pre-vacuum")
-    shutil.copy2(path, backup)
-    try:
-        started = time.monotonic()
-        with closing(sqlite3.connect(str(path), timeout=600, isolation_level=None)) as conn:
+        before_bytes = path.stat().st_size
+        say("taking a safety copy first")
+        folder.mkdir(exist_ok=True)
+        for stale in folder.glob(f"{SAFETY_PREFIX}*.db"):  # left by a run that was killed
+            stale.unlink()
+        backup = folder / f"{SAFETY_PREFIX}{time.strftime('%Y%m%dT%H%M%S')}.db"
+        with closing(sqlite3.connect(str(backup))) as copy:
+            conn.backup(copy)
+        try:
+            started = time.monotonic()
             say("rewriting the file")
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL")
             conn.execute("VACUUM")
@@ -208,18 +229,16 @@ def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None =
             if not rowids_preserved(before_ids, after_ids):
                 raise CompactionError("the rewrite renumbered rows the full-text index depends on")
             mode = {0: "none", 1: "full", 2: "incremental"}[_pragma(conn, "auto_vacuum")]
-    except BaseException as exc:
-        if not safe_to_restore():
-            # Something opened the store while it was being rewritten and may have written since: putting
-            # the old file back would lose that. Keep the copy and say where it is.
-            raise CompactionError(f"the rewrite failed while SuperLocalMemory was running again, so nothing "
-                                  f"was put back. A copy from before it is at {backup}") from exc
-        shutil.copy2(backup, path)
-        for suffix in ("-wal", "-shm"):
-            Path(str(path) + suffix).unlink(missing_ok=True)
+        except BaseException as exc:
+            try:
+                with closing(sqlite3.connect(str(backup))) as copy:
+                    copy.backup(conn)
+            except sqlite3.Error as restore_error:
+                raise CompactionError(f"the rewrite failed and the store could not be rolled back "
+                                      f"({restore_error}); a copy from before it is at {backup}") from exc
+            backup.unlink(missing_ok=True)
+            raise
         backup.unlink(missing_ok=True)
-        raise
-    backup.unlink(missing_ok=True)
     return VacuumResult(before_bytes, path.stat().st_size, round(seconds, 1), mode, len(before_ids))
 
 

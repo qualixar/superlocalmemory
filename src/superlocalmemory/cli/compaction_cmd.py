@@ -88,8 +88,7 @@ def cmd_db_vacuum(args: Namespace) -> int:
     if not _confirmed(args, "VACUUM"):
         return 2
     try:
-        result = compaction.full_vacuum(memory_db, progress=lambda m: print(f"  {m}..."),
-                                        safe_to_restore=lambda: not _daemon_alive())
+        result = compaction.full_vacuum(memory_db, progress=lambda m: print(f"  {m}..."))
     except compaction.CompactionError as exc:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 1
