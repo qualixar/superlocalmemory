@@ -106,6 +106,8 @@ def cut_off_cloud_backups(memory_db: Path) -> None:
     destination, and the copy carries the real ones (GitHub, Google Drive). With the real HOME the test daemon
     would upload to them; with a made-up HOME it asks macOS for a keychain that is not there and the person at the
     computer sees a "Keychain Not Found" dialog (this happened on 12 Dec 2026). Deleted from the COPY only."""
+    if not memory_db.exists():
+        return  # a fresh store has nothing to push anywhere
     conn = sqlite3.connect(str(memory_db))
     try:
         has = conn.execute("SELECT 1 FROM sqlite_master WHERE name='backup_destinations'").fetchone()

@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Storage gate (plan 4.2.37, G6). Everything runs on copies under ``--workdir``; the live folder is refused.
+
+``existing``: a copy of a 4.2.36 store is opened once by the branch daemon (the upgrade), then the vectors are
+moved, the redundant lineage removed and the file rewritten. Passes when the file is at least 500 MB smaller
+and every fact, edge, fact-lineage row and vector is the same as in the source.
+
+``fresh``: one new store per version (``--code``), ``--saves`` memories each; reports how much memory.db grew.
+
+    export PYTHONPATH=src; PY=~/.superlocalmemory/venv/bin/python; R=.backup/4.2.37
+    $PY scripts/bench/g6_storage.py existing --source $R/baseline-root --workdir $R/g6 --out $R/g6-existing.json
+    $PY scripts/bench/g6_storage.py fresh --code installed --source $R/baseline-root --workdir $R/g6 \\
+        --out $R/g6-fresh-installed.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import signal
+import sqlite3
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from daemon_gates import get, post, prepare, refuse_live, start_daemon  # noqa: E402
+
+VECTORS = ("embedding", "fisher_mean", "fisher_variance")
+
+
+def stop(proc: subprocess.Popen) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=60)
+    except Exception:  # noqa: BLE001
+        os.killpg(proc.pid, signal.SIGKILL)
+
+
+def open_once(code: str, root: Path, home: Path, port: int, log: Path) -> subprocess.Popen:
+    proc = start_daemon(code, root, home, port, log)
+    deadline = time.monotonic() + 600
+    while time.monotonic() < deadline and proc.poll() is None:
+        if get(f"http://127.0.0.1:{port}/health", timeout=5)[0] == 200:
+            return proc
+        time.sleep(3)
+    stop(proc)
+    raise SystemExit(f"the {code} daemon did not become healthy; see {log}")
+
+
+def size_of(db: Path) -> int:
+    conn = sqlite3.connect(str(db))
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    return db.stat().st_size
+
+
+def digest(conn: sqlite3.Connection, sql: str) -> tuple[int, str]:
+    h, n = hashlib.sha256(), 0
+    for row in conn.execute(sql):
+        h.update(repr(row).encode())
+        n += 1
+    return n, h.hexdigest()
+
+
+def fingerprint(db: Path, columns: list[str]) -> dict[str, tuple[int, str]]:
+    conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    side = conn.execute("SELECT 1 FROM sqlite_master WHERE name='fact_vectors'").fetchone()
+    out = {
+        "facts": digest(conn, f"SELECT {','.join(columns)} FROM atomic_facts ORDER BY fact_id"),
+        "edges": digest(conn, "SELECT edge_id,profile_id,source_id,target_id,edge_type,weight FROM graph_edges "
+                              "ORDER BY edge_id"),
+        "fact_lineage": digest(conn, "SELECT * FROM derivation_lineage WHERE object_type='fact' "
+                                     "ORDER BY lineage_id"),
+    }
+    for name in VECTORS:
+        value = f"COALESCE(v.{name}, f.{name})" if side else f"f.{name}"
+        join = " LEFT JOIN fact_vectors v ON v.fact_id=f.fact_id" if side else ""
+        out[name] = digest(conn, f"SELECT f.fact_id, {value} FROM atomic_facts f{join} "
+                                 f"WHERE {value} IS NOT NULL ORDER BY f.fact_id")
+    conn.close()
+    return out
+
+
+def existing(args: argparse.Namespace) -> int:
+    source, workdir = refuse_live(args.source), refuse_live(args.workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(f"file:{source / 'memory.db'}?mode=ro", uri=True)
+    columns = [r[1] for r in conn.execute("PRAGMA table_info(atomic_facts)") if r[1] not in VECTORS]
+    conn.close()
+    before = fingerprint(source / "memory.db", columns)
+    before_bytes = (source / "memory.db").stat().st_size
+
+    root, home = prepare(source, workdir, "existing", "a", 360)  # 360: no maintenance cycle while it is open
+    stop(open_once("branch", root, home, args.port, workdir / "existing-daemon.log"))
+
+    from superlocalmemory.core import lineage_cleanup
+    from superlocalmemory.storage import compaction, fact_vectors_move
+    from superlocalmemory.storage.database import DatabaseManager
+
+    os.environ["SLM_DATA_DIR"] = str(root)
+    db = DatabaseManager(root / "memory.db")
+    started = time.monotonic()
+    with db.raw_connection() as raw:
+        fact_vectors_move.ensure_guards(raw)
+        fact_vectors_move.run(raw)
+    moved_s = round(time.monotonic() - started, 1)
+    started = time.monotonic()
+    cleaned = lineage_cleanup.cleanup(db, scope="fact")
+    cleaned_s = round(time.monotonic() - started, 1)
+    del db
+    vacuum = compaction.full_vacuum(root / "memory.db")
+    after_bytes = size_of(root / "memory.db")
+    after = fingerprint(root / "memory.db", columns)
+    report = {
+        "bytes_before": before_bytes, "bytes_after": after_bytes,
+        "saved_mb": round((before_bytes - after_bytes) / 1048576),
+        "vector_move_s": moved_s, "lineage_cleanup_s": cleaned_s, "lineage_rows_removed": cleaned.deleted,
+        "vacuum_s": vacuum.seconds, "counts": {k: v[0] for k, v in after.items()},
+        "different": sorted(k for k in before if before[k] != after[k]),
+    }
+    report["pass"] = not report["different"] and before_bytes - after_bytes >= 500 * 1048576
+    args.out.write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+    return 0 if report["pass"] else 1
+
+
+def fresh(args: argparse.Namespace) -> int:
+    source, workdir = refuse_live(args.source), refuse_live(args.workdir)
+    empty = workdir / "empty-source"
+    empty.mkdir(parents=True, exist_ok=True)
+    (empty / "config.json").write_text((source / "config.json").read_text())
+    root, home = prepare(empty, workdir, f"fresh-{args.code}", "a", 360)
+    proc = open_once(args.code, root, home, args.port, workdir / f"fresh-{args.code}-daemon.log")
+    try:
+        time.sleep(30)
+        start_bytes = size_of(root / "memory.db")
+        failed = 0
+        for i in range(args.saves):
+            status, _ = post(f"http://127.0.0.1:{args.port}/remember", {
+                "content": f"Team note {i}: service {i % 37} moved to region {i % 11} on day {i % 28 + 1}; "
+                           f"owner {i % 23} confirmed the rollback plan and the budget of {i * 13 % 997} units.",
+                "profile": "default"})
+            failed += 0 if 200 <= status < 300 else 1
+        last, still = -1, 0
+        deadline = time.monotonic() + 1800
+        while still < 4 and time.monotonic() < deadline:  # settled: unchanged for two minutes
+            time.sleep(30)
+            now = size_of(root / "memory.db")
+            still, last = (still + 1 if now == last else 0), now
+    finally:
+        stop(proc)
+    end_bytes = size_of(root / "memory.db")
+    conn = sqlite3.connect(f"file:{root / 'memory.db'}?mode=ro", uri=True)
+    counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
+              for t in ("atomic_facts", "graph_edges", "derivation_lineage")}
+    conn.close()
+    report = {"code": args.code, "saves": args.saves, "failed": failed, "start_bytes": start_bytes,
+              "end_bytes": end_bytes, "growth_mb": round((end_bytes - start_bytes) / 1048576, 2), "counts": counts}
+    args.out.write_text(json.dumps(report, indent=2))
+    print(json.dumps(report, indent=2))
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("what", choices=["existing", "fresh"])
+    parser.add_argument("--source", type=Path, required=True)
+    parser.add_argument("--workdir", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--code", choices=["branch", "installed"], default="branch")
+    parser.add_argument("--saves", type=int, default=1000)
+    parser.add_argument("--port", type=int, default=8796)
+    args = parser.parse_args(argv)
+    return existing(args) if args.what == "existing" else fresh(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
