@@ -200,7 +200,8 @@ def fresh(args: argparse.Namespace) -> int:
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
               for t in ("atomic_facts", "graph_edges", "derivation_lineage")}
     conn.close()
-    report = {"code": args.code, "saves": args.saves, "failed": failed, "rate_limit_waits": waited, "start_bytes": start_bytes,
+    report = {"code": args.code, "saves": args.saves, "failed": failed, "rate_limit_waits": waited,
+              "start_bytes": start_bytes,
               "end_bytes": end_bytes, "growth_mb": round((end_bytes - start_bytes) / 1048576, 2), "counts": counts}
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
