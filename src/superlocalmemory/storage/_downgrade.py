@@ -140,6 +140,15 @@ def _blockers(learning_db: Path, memory_db: Path, target_schema: int) -> list[st
             if floor is None or int(floor) > target_schema:
                 problems.append(f"{migration.name} cannot be undone for version "
                                 f"{target_schema}")
+    # M086 is additive, but once the vectors have been moved out of atomic_facts the older build would see
+    # those memories with no vector at all. That is a fact about the data, so it is read from the data.
+    if target_schema < 86:
+        from superlocalmemory.storage import fact_vectors_move
+
+        moved = fact_vectors_move.moved_out(memory_db)
+        if moved:
+            problems.append(f"{moved} memories keep their vectors in a table the older version does not read; "
+                            f"run `slm db restore-inline-vectors` first")
     return problems
 
 
@@ -214,6 +223,9 @@ def cancel_downgrade(data_root: Path) -> bool:
     if not marker.exists():
         return False
     marker.unlink()
+    from superlocalmemory.storage import fact_vectors_move
+
+    fact_vectors_move.release(data_root)  # the person stays: the sweeper may move vectors out again
     return True
 
 

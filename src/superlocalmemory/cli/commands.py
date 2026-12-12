@@ -133,14 +133,15 @@ def _cmd_db_dispatch(args: Namespace) -> None:
         if rc:
             sys.exit(rc)
         return
-    if sub in ("restore-points", "restore", "prepare-downgrade", "fidelity", "integrity", "repair",
-               "repair-entities"):
+    if sub in ("restore-points", "restore", "prepare-downgrade", "restore-inline-vectors", "fidelity",
+               "integrity", "repair", "repair-entities"):
         from superlocalmemory.cli import fidelity_cmd, integrity_cmd, upgrade_cmd
         handler = {"restore-points": upgrade_cmd.cmd_db_restore_points,
                    "restore": upgrade_cmd.cmd_db_restore, "fidelity": fidelity_cmd.cmd_db_fidelity,
                    "integrity": integrity_cmd.cmd_db_integrity, "repair": integrity_cmd.cmd_db_repair,
                    "repair-entities": integrity_cmd.cmd_db_repair_entities,
-                   "prepare-downgrade": upgrade_cmd.cmd_db_prepare_downgrade}[sub]
+                   "prepare-downgrade": upgrade_cmd.cmd_db_prepare_downgrade,
+                   "restore-inline-vectors": upgrade_cmd.cmd_db_restore_inline_vectors}[sub]
         rc = handler(args)
         if rc:
             sys.exit(rc)

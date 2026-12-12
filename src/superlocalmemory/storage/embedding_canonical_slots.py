@@ -64,9 +64,7 @@ def _recreate_vector_trigger(conn: Any) -> None:
     present = _columns(conn)
     watched = tuple(c for c in fsc.VECTOR_COLUMNS if c in present)
     conn.execute(f"DROP TRIGGER IF EXISTS {fsc.trigger_name('update_vector')}")
-    conn.execute(fsc._trigger(
-        "update_vector", f"AFTER UPDATE OF {', '.join(watched)}",
-        "SELECT NEW.profile_id, NEW.fact_id, 'v' UNION SELECT OLD.profile_id, OLD.fact_id, 'v'"))
+    conn.execute(fsc.vector_trigger_sql(conn, watched))
 
 
 def _rebind_hub_baseline_trigger(conn: Any) -> None:

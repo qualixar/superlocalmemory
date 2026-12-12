@@ -74,16 +74,37 @@ def trigger_name(event: str) -> str:
     return f"trg_atomic_facts_search_change_{event}"
 
 
-def _trigger(event: str, timing: str, rows: str) -> str:
+#: The one-row table M086 creates. While the background move empties the inline vector columns it holds 1,
+#: and the triggers that watch those columns stand down (they would delete every hub baseline and flood
+#: this log). It is only ever 1 inside the mover's own uncommitted transaction.
+GUARD_TABLE = "fact_vectors_flags"
+_GUARD_WHEN = f" WHEN (SELECT sweeping FROM {GUARD_TABLE} WHERE id = 1) = 0"
+
+
+def sweep_guard(conn: Any) -> str:
+    """The ``WHEN`` clause for a trigger on the inline vector columns, or "" before M086 made the flag table.
+
+    A guard that names a missing table would fail every UPDATE of the fact, so it is only added when the
+    table is there.
+    """
+    found = list(conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (GUARD_TABLE,)))
+    return _GUARD_WHEN if found else ""
+
+
+def is_guarded(sql: str | None) -> bool:
+    return bool(sql) and GUARD_TABLE in sql
+
+
+def _trigger(event: str, timing: str, rows: str, when: str = "") -> str:
     return (
         f"CREATE TRIGGER IF NOT EXISTS {trigger_name(event)}\n"
-        f"{timing} ON atomic_facts\nBEGIN\n"
+        f"{timing} ON atomic_facts{when}\nBEGIN\n"
         f"    INSERT INTO {TABLE} (profile_id, fact_id, what) {rows};\n"
         f"    {_PRUNE}\nEND;"
     )
 
 
-def _update_trigger(event: str, columns: tuple[str, ...], what: str) -> str:
+def _update_trigger(event: str, columns: tuple[str, ...], what: str, when: str = "") -> str:
     return (
         f"DROP TRIGGER IF EXISTS {trigger_name(event)};\n"
         + _trigger(
@@ -91,7 +112,18 @@ def _update_trigger(event: str, columns: tuple[str, ...], what: str) -> str:
             f"AFTER UPDATE OF {', '.join(columns)}",
             f"SELECT NEW.profile_id, NEW.fact_id, '{what}' "
             f"UNION SELECT OLD.profile_id, OLD.fact_id, '{what}'",
+            when,
         )
+    )
+
+
+def vector_trigger_sql(conn: Any, watched: tuple[str, ...]) -> str:
+    """The vector-change trigger over ``watched`` columns, guarded when the flag table exists (one place:
+    ``ddl`` and the embedding switch both build it here)."""
+    return _trigger(
+        "update_vector", f"AFTER UPDATE OF {', '.join(watched)}",
+        "SELECT NEW.profile_id, NEW.fact_id, 'v' UNION SELECT OLD.profile_id, OLD.fact_id, 'v'",
+        sweep_guard(conn),
     )
 
 
@@ -125,7 +157,7 @@ def ddl(conn: Any) -> str:
     entities = tuple(c for c in ENTITY_COLUMNS if c in present)
     return "\n".join((
         _TABLE_DDL,
-        _update_trigger("update_vector", vector, "v"),
+        _update_trigger("update_vector", vector, "v", sweep_guard(conn)),
         _update_trigger("update_kind", kind, "k"),
         _update_trigger("update_entities", entities, "e") if entities else "",
         "",

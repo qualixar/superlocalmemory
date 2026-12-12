@@ -451,6 +451,13 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     db_downgrade_p.add_argument("--cancel", action="store_true",
                                 help="Cancel a prepared downgrade")
     db_downgrade_p.add_argument("--json", action="store_true", help="Output JSON")
+    db_restore_vec_p = db_sub.add_parser(
+        "restore-inline-vectors",
+        help="Put every memory's vectors back where the previous SLM version reads them "
+             "(needed once before `prepare-downgrade`)",
+    )
+    db_restore_vec_p.add_argument("--yes", action="store_true", help="Confirm without asking")
+    db_restore_vec_p.add_argument("--json", action="store_true", help="Output JSON")
 
     # -- Mesh inspection (v3.7.9, M-03) --------------------------------
     mesh_p = sub.add_parser("mesh", help="Inspect the local agent mesh (status/peers)")

@@ -291,7 +291,11 @@ def ensure_reembed_trigger(db: Any) -> bool:
     try:
         rows = db.execute(
             "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?", (trigger.NAME,))
-        if rows and trigger.is_bound(rows[0]["sql"]):
+        has_flags = bool(db.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (trigger.GUARD_TABLE,)))
+        # Current = on the live column, and standing down for the background move once M086 made its flag.
+        if rows and trigger.is_bound(rows[0]["sql"]) and (
+                trigger.is_guarded(rows[0]["sql"]) or not has_flags):
             return False
         with db.raw_connection() as conn:  # commits on exit
             return trigger.rebind(conn)
