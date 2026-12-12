@@ -20,6 +20,7 @@ docs/plans/
 vectors/
 cold-storage/
 jobs/
+!src/superlocalmemory/core/bgworker/jobs/
 profiles.json
 
 # ==== BACKUP DIRECTORY (Internal/archived files) ====

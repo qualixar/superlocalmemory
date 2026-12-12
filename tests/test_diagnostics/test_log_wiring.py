@@ -92,3 +92,10 @@ def test_full_writes_every_health_line(captured, monkeypatch) -> None:
     for _ in range(3):
         _check(monitor, monkeypatch, rss=500.0)
     assert [e["operation"] for e in captured.lines].count("health_check") == 3
+
+
+def test_the_background_worker_log_is_one_of_the_logs_the_cap_owns() -> None:
+    from superlocalmemory.infra import log_policy
+
+    assert log_policy._OWNED.match("bgworker.log") and log_policy._OWNED.match("bgworker.log.1")
+    assert not log_policy._OWNED.match("mode-audit.log")

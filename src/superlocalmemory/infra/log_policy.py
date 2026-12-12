@@ -98,7 +98,7 @@ class HealthLineGate:
 #: (``restart-last.json``, ``mode-audit.log``, ``backup-recovery.log``): cutting those
 #: corrupts or erases a record, so nothing outside this pattern is ever touched.
 _OWNED = re.compile(
-    r"^(?:daemon|daemon-error|daemon\.json|plugin-hooks|hook-perf|topic-shift)"
+    r"^(?:daemon|daemon-error|daemon\.json|plugin-hooks|hook-perf|topic-shift|bgworker)"
     r"\.log(?P<rotated>\.\d+(?:\.gz)?)?$")
 
 #: The all-thread dump the daemon appends to on SIGUSR1; it sits beside the logs folder.

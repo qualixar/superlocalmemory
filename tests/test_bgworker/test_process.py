@@ -354,3 +354,15 @@ def test_the_real_worker_reads_but_never_writes_the_store(real_worker, graph_db)
         done = assembler.add(_read(proc, p.Result, timeout=120))
     assert done.ok and len(done.payload["rows"]) == 60 and done.cpu_s > 0
     assert dict(graph_db.execute("SELECT COUNT(*) AS n FROM fact_importance")[0])["n"] == dict(before[0])["n"]
+
+
+def test_a_non_test_module_in_the_extra_families_variable_is_never_imported(monkeypatch) -> None:
+    """The env hook is a test seam: on a user's machine it must not be able to import anything."""
+    import sys
+
+    from superlocalmemory.core.bgworker import process
+
+    monkeypatch.setenv(process.EXTRA_FAMILIES_ENV, "antigravity,this_module_must_not_load")
+    sys.modules.pop("antigravity", None)
+    process._load_extra_families()
+    assert "antigravity" not in sys.modules

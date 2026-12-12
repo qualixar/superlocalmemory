@@ -191,6 +191,11 @@ def _load_extra_families() -> None:
     import importlib
 
     for name in filter(None, (part.strip() for part in os.environ.get(EXTRA_FAMILIES_ENV, "").split(","))):
+        if not name.startswith("tests."):
+            # Test seam only: the package ships no ``tests`` module, so on a user's machine this
+            # variable can never make the worker import anything.
+            logger.warning("ignoring extra family module %r (only tests.* modules are allowed)", name)
+            continue
         importlib.import_module(name)
 
 
