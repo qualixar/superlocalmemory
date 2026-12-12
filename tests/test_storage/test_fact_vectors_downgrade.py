@@ -17,10 +17,10 @@ import pytest
 
 import superlocalmemory.storage._schema_version as sv
 from superlocalmemory.cli import upgrade_cmd
+from superlocalmemory.storage import _snapshot_manifest as sm
 from superlocalmemory.storage import fact_vectors_move as mv
 from superlocalmemory.storage import upgrade_restore as ur
 from superlocalmemory.storage._restore_types import DowngradeRefusedError
-from superlocalmemory.storage import _snapshot_manifest as sm
 
 from ._upgrade_store import current_store
 

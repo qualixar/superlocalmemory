@@ -12,7 +12,8 @@ import sqlite3
 
 import pytest
 
-from superlocalmemory.storage import fact_vectors, fact_vectors_move as mv
+from superlocalmemory.storage import fact_vectors
+from superlocalmemory.storage import fact_vectors_move as mv
 
 from ._upgrade_store import current_store
 
