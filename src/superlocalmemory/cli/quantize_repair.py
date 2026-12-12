@@ -9,6 +9,8 @@ from argparse import Namespace
 from dataclasses import replace
 from typing import TYPE_CHECKING, TextIO
 
+from superlocalmemory.storage import fact_vectors as _fv
+
 if TYPE_CHECKING:
     from numpy.typing import NDArray
 
@@ -123,8 +125,9 @@ def repair_quantization(config: SLMConfig, conn: sqlite3.Connection,
     if not dimension:
         # Pre-space-record stores can still have retained originals. A codec
         # reads both the legacy JSON and current float32 representation.
-        row = conn.execute("SELECT embedding FROM atomic_facts WHERE profile_id=? "
-                           "AND embedding IS NOT NULL LIMIT 1", (profile_id,)).fetchone()
+        expr = _fv.col_expr(conn, "embedding")
+        row = conn.execute(f"SELECT {expr} AS embedding FROM atomic_facts WHERE profile_id=? "
+                           f"AND {expr} IS NOT NULL LIMIT 1", (profile_id,)).fetchone()
         vector = decode_embedding(row[0]) if row else None
         dimension = len(vector) if vector is not None else config.embedding.dimension
     return replace(config.quantization, polar=replace(

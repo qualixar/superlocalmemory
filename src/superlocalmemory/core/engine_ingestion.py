@@ -23,6 +23,7 @@ from superlocalmemory.core.ingestion_command import (
     IngestionRequest,
     MaterializationResult,
 )
+from superlocalmemory.storage import fact_vectors as _fv
 
 if TYPE_CHECKING:
     from superlocalmemory.core.engine import MemoryEngine
@@ -107,7 +108,7 @@ def _live_embeddings_complete(engine: "MemoryEngine", facts: Any) -> bool:
     marks = ",".join("?" for _ in ids)
     rows = engine._db.execute(
         f"SELECT COUNT(*) AS count FROM atomic_facts "
-        f"WHERE fact_id IN ({marks}) AND embedding IS NOT NULL", tuple(ids))
+        f"WHERE fact_id IN ({marks}) AND {_fv.col_expr(engine._db, 'embedding')} IS NOT NULL", tuple(ids))
     return int(dict(rows[0])["count"]) == len(ids)
 
 
@@ -1123,7 +1124,7 @@ def build_engine_ingestion_command(
         if engine._embedder is not None:
             embedding_count = engine._db.execute(
                 f"SELECT COUNT(*) AS count FROM atomic_facts "
-                f"WHERE fact_id IN ({placeholders}) AND embedding IS NOT NULL",
+                f"WHERE fact_id IN ({placeholders}) AND {_fv.col_expr(engine._db, 'embedding')} IS NOT NULL",
                 tuple(fact_ids),
             )
             embeddings_complete = (

@@ -36,6 +36,7 @@ from superlocalmemory.core.langevin_tier import (  # noqa: F401 - re-exported
     _seed_langevin_position,
     langevin_lifecycle,
 )
+from superlocalmemory.storage import fact_vectors as _fv
 
 if TYPE_CHECKING:
     from superlocalmemory.core.config import SLMConfig
@@ -267,7 +268,7 @@ def run_maintenance(
             # Guard: skip entirely when nothing needs backfilling.
             null_rows = db.execute(
                 "SELECT count(*) AS c FROM atomic_facts "
-                "WHERE embedding IS NULL AND profile_id = ?",
+                f"WHERE {_fv.col_expr(db, 'embedding')} IS NULL AND profile_id = ?",
                 (profile_id,),
             )
             null_count = int(null_rows[0]["c"]) if null_rows else 0

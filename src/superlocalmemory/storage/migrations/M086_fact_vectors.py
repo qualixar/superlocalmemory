@@ -14,9 +14,11 @@ This migration is the SCHEMA half and is additive; it moves no data and changes 
   this table once the vectors live here.
 * ``trg_fact_vectors_fact_erased``: deleting a fact deletes its vectors at the database, not only in code.
 * Mirror triggers: a vector written inline (by any writer, including a 4.2.36 build run against this
-  store) is copied here, ``WHEN NEW.<col> IS NOT NULL`` so a NULL write is never mirrored and the
-  triggers cannot loop whether or not ``recursive_triggers`` is on. An explicit clear goes through
-  ``storage.fact_vectors.clear``.
+  store) is copied here, and an inline write of NULL ("this fact has no embedding") clears the side value,
+  so the side table can never answer with a vector the product has just cleared. The background move
+  that EMPTIES the inline columns is the one write that must not clear: it sets ``fact_vectors_flags.
+  sweeping`` to 1 inside its own transaction and back to 0 before it commits, so no other connection ever
+  sees the flag set, and a crash rolls it back with everything else.
 
 Moving the existing vectors and emptying the inline columns is M087 (a background job, not startup).
 4.2.36 ignores the table, so ``DOWNGRADE_FLOOR`` is 51.
@@ -39,6 +41,11 @@ DOWNGRADE_FLOOR = 51
 LIVE_COLUMNS = ("embedding", "fisher_mean", "fisher_variance")
 
 DDL = """
+CREATE TABLE IF NOT EXISTS fact_vectors_flags (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    sweeping INTEGER NOT NULL DEFAULT 0 CHECK (sweeping IN (0, 1))
+);
+INSERT OR IGNORE INTO fact_vectors_flags (id, sweeping) VALUES (1, 0);
 CREATE TABLE IF NOT EXISTS fact_vectors (
     fact_id             TEXT PRIMARY KEY,
     profile_id          TEXT NOT NULL,
@@ -51,13 +58,6 @@ CREATE TABLE IF NOT EXISTS fact_vectors (
 );
 CREATE INDEX IF NOT EXISTS idx_fact_vectors_profile ON fact_vectors (profile_id)
 """
-
-
-def _upsert(column: str) -> str:
-    return (
-        "INSERT INTO fact_vectors (fact_id, profile_id, {c}) VALUES (NEW.fact_id, NEW.profile_id, NEW.{c}) "
-        "ON CONFLICT(fact_id) DO UPDATE SET profile_id = excluded.profile_id, {c} = excluded.{c}"
-    ).format(c=column)
 
 
 _ERASE = (
@@ -80,9 +80,17 @@ _MIRROR_INSERT = (
 
 
 def _mirror_update(column: str) -> str:
+    """A write to the inline column reaches the side row: a value is upserted, a NULL clears it (and
+    creates nothing). Skipped while the background move is emptying the inline columns."""
     return (
         f"CREATE TRIGGER trg_fact_vectors_mirror_{column} AFTER UPDATE OF {column} ON atomic_facts "
-        f"WHEN NEW.{column} IS NOT NULL BEGIN {_upsert(column)}; END"
+        f"WHEN (SELECT sweeping FROM fact_vectors_flags WHERE id = 1) = 0 BEGIN "
+        f"INSERT INTO fact_vectors (fact_id, profile_id, {column}) "
+        f"SELECT NEW.fact_id, NEW.profile_id, NEW.{column} WHERE NEW.{column} IS NOT NULL "
+        f"ON CONFLICT(fact_id) DO UPDATE SET profile_id = excluded.profile_id, "
+        f"{column} = excluded.{column}; "
+        f"UPDATE fact_vectors SET {column} = NULL WHERE fact_id = NEW.fact_id AND NEW.{column} IS NULL; "
+        f"END"
     )
 
 
@@ -135,7 +143,7 @@ def apply(conn: sqlite3.Connection) -> None:
 
 def verify(conn: sqlite3.Connection) -> bool:
     names = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
-    if not {"fact_vectors", "idx_fact_vectors_profile"} <= names:
+    if not {"fact_vectors", "fact_vectors_flags", "idx_fact_vectors_profile"} <= names:
         return False
     if _has_table(conn, "atomic_facts") and _live_columns_present(conn):
         return set(TRIGGERS) <= names

@@ -66,13 +66,31 @@ def test_a_vector_written_inline_is_mirrored_bit_exact_on_insert_and_on_update()
     assert _side(conn, "a") == (b"new", b"mean", b"var")
 
 
-def test_a_fact_without_vectors_gets_no_side_row_and_a_null_write_is_not_mirrored() -> None:
+def test_a_fact_without_vectors_gets_no_side_row_even_when_a_null_is_written_to_it() -> None:
     conn = _db()
     conn.execute("INSERT INTO atomic_facts (fact_id) VALUES ('none')")
+    conn.execute("UPDATE atomic_facts SET embedding = NULL WHERE fact_id = 'none'")
     assert _side(conn, "none") is None
-    conn.execute("INSERT INTO atomic_facts (fact_id, embedding) VALUES ('b', ?)", (b"e",))
+
+
+def test_writing_null_inline_clears_the_side_value_so_it_cannot_answer_for_a_cleared_vector() -> None:
+    conn = _db()
+    conn.execute("INSERT INTO atomic_facts (fact_id, embedding, fisher_mean) VALUES ('b', ?, ?)", (b"e", b"m"))
     conn.execute("UPDATE atomic_facts SET embedding = NULL WHERE fact_id = 'b'")
-    assert _side(conn, "b")[0] == b"e"  # an inline NULL is never mirrored; clear() is the way
+    assert _side(conn, "b") == (None, b"m", None)  # only the cleared column
+    assert fact_vectors.get(conn, "b")["embedding"] is None
+
+
+def test_the_move_can_empty_the_inline_columns_without_clearing_the_side_row() -> None:
+    conn = _db()
+    conn.execute("INSERT INTO atomic_facts (fact_id, embedding) VALUES ('s', ?)", (b"keep",))
+    conn.execute("UPDATE fact_vectors_flags SET sweeping = 1")
+    conn.execute("UPDATE atomic_facts SET embedding = NULL")
+    conn.execute("UPDATE fact_vectors_flags SET sweeping = 0")
+    assert _side(conn, "s")[0] == b"keep"
+    assert fact_vectors.get(conn, "s")["embedding"] == b"keep"
+    conn.execute("UPDATE atomic_facts SET embedding = NULL WHERE fact_id = 's'")  # outside the move: a real clear
+    assert _side(conn, "s")[0] is None
 
 
 def test_erasing_a_fact_leaves_no_vector_behind() -> None:
@@ -218,7 +236,9 @@ def test_a_switch_on_a_split_store_is_refused_before_it_changes_anything() -> No
     conn = _switchable()
     conn.execute("INSERT INTO atomic_facts (fact_id, embedding, embedding_next) VALUES ('m', ?, ?)",
                  (b"e", b"n"))
-    conn.execute("UPDATE atomic_facts SET embedding = NULL WHERE fact_id = 'm'")  # what the move will do
+    conn.execute("UPDATE fact_vectors_flags SET sweeping = 1")  # what the move does
+    conn.execute("UPDATE atomic_facts SET embedding = NULL WHERE fact_id = 'm'")
+    conn.execute("UPDATE fact_vectors_flags SET sweeping = 0")
     with pytest.raises(fact_vectors.SplitStoreSwitchError):
         fact_vectors.after_inline_swap(conn)
     assert _side(conn, "m")[0] == b"e"  # nothing was dropped

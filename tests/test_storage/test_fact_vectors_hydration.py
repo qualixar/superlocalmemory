@@ -46,7 +46,9 @@ def _split(path: Path) -> None:
             "INSERT OR REPLACE INTO fact_vectors (fact_id, profile_id, embedding, fisher_mean, fisher_variance) "
             "SELECT fact_id, profile_id, embedding, fisher_mean, fisher_variance FROM atomic_facts "
             "WHERE embedding IS NOT NULL OR fisher_mean IS NOT NULL OR fisher_variance IS NOT NULL")
+        conn.execute("UPDATE fact_vectors_flags SET sweeping = 1")
         conn.execute("UPDATE atomic_facts SET embedding = NULL, fisher_mean = NULL, fisher_variance = NULL")
+        conn.execute("UPDATE fact_vectors_flags SET sweeping = 0")
         conn.commit()
         assert conn.execute("SELECT count(*) FROM atomic_facts WHERE embedding IS NOT NULL").fetchone()[0] == 0
     finally:

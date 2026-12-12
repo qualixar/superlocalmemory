@@ -24,6 +24,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any
 
+from superlocalmemory.storage import fact_vectors as _fv
+
 logger = logging.getLogger(__name__)
 
 #: Rows keyed by the fact that the erasure removes and a restore copies back.
@@ -108,7 +110,8 @@ def _close_erasure(db: Any, snap: SearchSnapshot, operation_id: str) -> None:
 def _embedding(db: Any, snap: SearchSnapshot) -> list[float] | None:
     from superlocalmemory.storage.embedding_codec import decode_embedding
 
-    rows = db.execute("SELECT embedding FROM atomic_facts WHERE fact_id = ? AND profile_id = ?",
+    expr = _fv.col_expr(db, "embedding")
+    rows = db.execute(f"SELECT {expr} AS embedding FROM atomic_facts WHERE fact_id = ? AND profile_id = ?",
                       (snap.fact_id, snap.profile_id))
     raw = dict(rows[0]).get("embedding") if rows else None
     return decode_embedding(raw, fact_id=snap.fact_id) if raw else None
