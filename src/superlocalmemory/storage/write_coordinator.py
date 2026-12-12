@@ -223,7 +223,7 @@ class WriteCapability:
             raise WriteCoordinatorError("coordinator capability worker identity mismatch")
         if threading.get_ident() != self.worker_ident:
             raise WriteCoordinatorError("coordinator capability used outside its worker thread")
-        if db_path.expanduser().resolve() != self.db_path:
+        if db_path != self.db_path and db_path.expanduser().resolve() != self.db_path:
             raise WriteCoordinatorError("coordinator capability targets a different database")
 
 

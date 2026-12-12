@@ -77,9 +77,22 @@ def _time_coordinator_jobs() -> None:
 
     def timed(self, conn, item):
         started = time.monotonic()
+        ident = threading.get_ident()
+
+        def sample() -> None:  # where the job is while it is still slow
+            frame = sys._current_frames().get(ident)
+            if frame is not None:
+                stack = [f"{os.path.basename(f.filename)}:{f.lineno}:{f.name}:{(f.line or '')[:60]}"
+                         for f in traceback.extract_stack(frame)[-5:]]
+                print(f"SLOWSTACK at={time.strftime('%H:%M:%S')} {' < '.join(reversed(stack))}", flush=True)
+
+        watch = threading.Timer(_THRESHOLD, sample)
+        watch.daemon = True
+        watch.start()
         try:
             return real(self, conn, item)
         finally:
+            watch.cancel()
             took = time.monotonic() - started
             if took > _THRESHOLD:
                 command = item.command

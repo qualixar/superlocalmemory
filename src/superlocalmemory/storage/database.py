@@ -693,8 +693,9 @@ class DatabaseManager:
         validate = getattr(capability, "_validate", None)
         if not callable(validate):
             raise WriteCoordinatorError("untrusted coordinator capability")
+        real_path = self._real_db_path()
         try:
-            validate(self.db_path.expanduser().resolve())
+            validate(real_path)
         except Exception as exc:
             # Import lazily so the storage manager retains its legacy import
             # surface when the coordinator is not used.
@@ -704,8 +705,10 @@ class DatabaseManager:
 
         attached = conn.execute("PRAGMA database_list").fetchall()
         main_path = next((row[2] for row in attached if row[1] == "main"), "")
-        expected_path = self.db_path.expanduser().resolve()
-        if not main_path or Path(main_path).expanduser().resolve() != expected_path:
+        # SQLite reports the path it resolved when it opened the file, so it is
+        # normally the same string; only a different spelling is resolved again.
+        if not main_path or (main_path != str(real_path)
+                             and Path(main_path).expanduser().resolve() != real_path):
             raise WriteCoordinatorError("coordinator connection targets a different database")
         if getattr(self._txn_state, "conn", None) is not None:
             raise WriteCoordinatorError("database manager is already bound to a transaction")
@@ -718,6 +721,20 @@ class DatabaseManager:
             self._txn_state.conn = None
             self._txn_state.coordinator_bound = False
             _write_generation.bump()
+
+    def _real_db_path(self) -> Path:
+        """``db_path`` with links resolved, worked out once.
+
+        Every save bound the coordinator's connection by resolving this path
+        three times. That is one system call per folder, and each one has to
+        win the interpreter lock back from busy background threads: in a loaded
+        daemon it took most of a second of a save.
+        """
+        cached = self.__dict__.get("_real_path")
+        if cached is None or cached[0] != self.db_path:
+            cached = (self.db_path, self.db_path.expanduser().resolve())
+            self._real_path = cached
+        return cached[1]
 
     def in_transaction(self) -> bool:
         """True while this thread is inside ``transaction()`` or a bound coordinator.
