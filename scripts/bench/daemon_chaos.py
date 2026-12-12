@@ -96,10 +96,17 @@ def run(args: argparse.Namespace) -> int:
         time.sleep(args.settle)
         found = children(proc.pid)
         report["children"] = sorted(found.values())
-        for pid, name in found.items():
-            seen_children.add(pid)
-            if pid not in children(proc.pid):
+        seen_children.update(found)
+        # By kind, and the process id looked up at the moment of the kill: a worker may have been
+        # replaced since the list above. The background worker goes first.
+        order = [name for _, name in KINDS]
+        for name in sorted({n for n in found.values() if n in order}, key=order.index):
+            current = [p for p, k in children(proc.pid).items() if k == name]
+            if not current:
+                report["kills"].append({"killed": name, "note": "not running at its turn"})
                 continue
+            pid = current[0]
+            seen_children.add(pid)
             os.kill(pid, signal.SIGKILL)
             killed_at = time.monotonic()
             entry = {"killed": name, "after": probe(base, queries, 10)}
@@ -118,13 +125,18 @@ def run(args: argparse.Namespace) -> int:
         os.kill(proc.pid, signal.SIGKILL)
         started = time.monotonic()
         proc.wait(timeout=10)
-        left = dict(survivors)
-        while left and time.monotonic() - started < 30:
-            left = {p: k for p, k in left.items() if psutil.pid_exists(p)
-                    and psutil.Process(p).status() != psutil.STATUS_ZOMBIE}
-            time.sleep(0.2)
-        report["after_daemon_kill"] = {"had": sorted(survivors.values()), "still_running": sorted(left.values()),
-                                       "gone_after_s": None if left else round(time.monotonic() - started, 1)}
+        left, exited = dict(survivors), {}
+        while left and time.monotonic() - started < 45:
+            for p, k in list(left.items()):
+                try:
+                    over = psutil.Process(p).status() == psutil.STATUS_ZOMBIE
+                except psutil.NoSuchProcess:
+                    over = True
+                if over:
+                    exited[f"{k} ({p})"] = round(time.monotonic() - started, 1)
+                    del left[p]
+            time.sleep(0.1)
+        report["after_daemon_kill"] = {"exited_after_s": exited, "still_running": sorted(left.values())}
     finally:
         if proc.poll() is None:
             os.killpg(proc.pid, signal.SIGKILL)
