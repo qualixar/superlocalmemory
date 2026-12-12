@@ -33,6 +33,20 @@ def test_with_no_host_started_the_status_says_so_in_plain_fields(world, monkeypa
                                   "queue": 0, "families": {}}
 
 
+def test_someone_who_may_only_read_sees_no_job_keys_or_errors(world, monkeypatch) -> None:
+    from superlocalmemory.core import bgworker
+
+    class _Host:
+        def status(self) -> dict:
+            return {"host": "process", "state": "READY", "queue": 1,
+                    "running": {"family": "graph_metrics", "key": "graph_metrics:someone-else"},
+                    "last_error": "about another profile"}
+
+    monkeypatch.setattr(bgworker, "_HOST", _Host())
+    monkeypatch.setattr(routes, "_may_manage", lambda request: False)
+    assert world.get("/api/background/status").json()["background"] == {"host": "process", "state": "READY"}
+
+
 def test_a_running_host_is_reported_as_the_host_describes_itself(world, monkeypatch) -> None:
     from superlocalmemory.core import bgworker
 

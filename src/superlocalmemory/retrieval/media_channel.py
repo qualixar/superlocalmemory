@@ -40,19 +40,37 @@ logger = logging.getLogger(__name__)
 ACTIVE_TTL_S = 30.0
 QUERY_CACHE_MAX = 256
 
-# A question is about pictures when it says so. English only: other languages see the picture channel
-# only while the worker happens to be warm (media saves and picture questions warm it).
+# A question is about pictures when it says so, in English or one of the common languages below. A missed
+# word costs one answer without the picture channel; a false match only wakes the picture worker.
 _PICTURE_WORDS = (
     r"pictures?", r"pics?", r"photos?", r"images?", r"screenshots?", r"screen\s+shots?", r"diagrams?",
     r"charts?", r"figures?", r"scan(?:s|ned)?", r"pdfs?", r"pages?", r"slides?", r"whiteboards?",
     r"receipts?", r"drawings?", r"sketch(?:es)?", r"logos?",
 )
 _PICTURE_RE = re.compile(r"\b(?:" + "|".join(_PICTURE_WORDS) + r")\b", re.IGNORECASE)
+# German, Spanish, French, Portuguese, Italian and romanised Hindi, as whole words.
+_OTHER_LATIN_RE = re.compile(
+    r"\b(?:fotos?|bild(?:er)?|bildschirmfotos?|imagen(?:es)?|im\u00e1genes|immagin[ei]|imagem|imagens|"
+    r"captura(?:s)?|sch\u00e9ma|dibujos?|dessins?|disegn[io]|tasveer|tasvir|chitra)\b", re.IGNORECASE)
+# Scripts written without spaces, or whose word edges ``\b`` does not find: matched anywhere.
+_OTHER_SCRIPTS = (
+    "\u0924\u0938\u094d\u0935\u0940\u0930", "\u092b\u093c\u094b\u091f\u094b", "\u092b\u094b\u091f\u094b",
+    "\u091a\u093f\u0924\u094d\u0930",  # Hindi: tasveer, photo, chitra
+    "\u7167\u7247", "\u56fe\u7247", "\u5716\u7247", "\u622a\u56fe", "\u622a\u5716",  # Chinese
+    "\u5199\u771f", "\u753b\u50cf",  # Japanese
+    "\uc0ac\uc9c4", "\uc774\ubbf8\uc9c0",  # Korean
+    "\u0444\u043e\u0442\u043e", "\u043a\u0430\u0440\u0442\u0438\u043d\u043a",  # Russian
+    "\u0441\u043a\u0440\u0438\u043d\u0448\u043e\u0442",
+    "\u0635\u0648\u0631", "\u0635\u0648\u0631\u0629",  # Arabic
+)
 
 
 def media_intent(query: str) -> bool:
-    """Whether the question asks for a picture or a document page (whole words, English)."""
-    return bool(_PICTURE_RE.search(query or ""))
+    """Whether the question asks for a picture or a document page."""
+    text = query or ""
+    if _PICTURE_RE.search(text) or _OTHER_LATIN_RE.search(text):
+        return True
+    return any(word in text for word in _OTHER_SCRIPTS)
 
 
 def recall_wake_mode() -> str:

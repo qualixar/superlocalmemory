@@ -219,3 +219,21 @@ def test_a_keychain_that_refuses_the_secret_leaves_nothing_on_disk(tmp_path: Pat
     assert cb._store_credential("github_pat", "ghp_secret") is False
     assert ingestion.store_credential("svc", "k", "another-secret") is False
     assert [p for p in tmp_path.rglob("*") if p.is_file() and b"secret" in p.read_bytes()] == []
+
+
+# ---- M3 --------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("query", [
+    "पिछली तस्वीर दिखाओ", "Zeig mir das letzte Foto", "muéstrame la última imagen", "上次的照片",
+    "покажи последнее фото", "show me the last screenshot"])
+def test_a_picture_request_in_another_language_still_wakes_the_picture_worker(query) -> None:
+    from superlocalmemory.retrieval.media_channel import media_intent
+
+    assert media_intent(query)
+
+
+@pytest.mark.parametrize("query", ["what did we decide about the database", "पिछले हफ्ते क्या तय हुआ",
+                                   "wann ist die Frist", "我们决定了什么"])
+def test_an_ordinary_question_does_not(query) -> None:
+    from superlocalmemory.retrieval.media_channel import media_intent
+
+    assert not media_intent(query)
