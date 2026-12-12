@@ -65,12 +65,12 @@ def validate(payload: dict[str, Any]) -> None:
 def apply(db: Any, payload: dict[str, Any], lanes: Any) -> Any:
     """Write the rows through the store's own write-back and return its ``GraphMetricsReport``.
 
-    ``lanes`` is accepted for the family interface; ``_write`` already commits 500 rows per
-    transaction and yields to in-flight recalls between chunks.
+    Lane 2 (``lanes``) sizes each transaction to stay short and stands aside for a save; the
+    write-back also waits for a running recall between chunks.
     """
     from superlocalmemory.core import graph_metrics as gm
 
-    return gm._store_computed(db, str(payload["profile_id"]), time.monotonic(), [], payload)
+    return gm._store_computed(db, str(payload["profile_id"]), time.monotonic(), [], payload, lanes)
 
 
 FAMILY = registry.register(registry.JobFamily(

@@ -22,6 +22,7 @@ import logging
 import os
 import time
 from collections.abc import Callable
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -120,6 +121,29 @@ def _operations(db: Any, profile_id: str) -> dict[str, dict[str, Any]]:
     return operations
 
 
+def _examine(db: Any, profile_id: str, operations: dict[str, dict[str, Any]], after: int, batch: int,
+             redundant: dict[str, int], kept: dict[str, int]) -> tuple[list[Any], list[str]]:
+    """One batch after table row ``after``: the rows read, and the ids of those derivation reproduces."""
+    columns = ",".join(dl._COMPARED)
+    rows = list(db.execute(
+        f"SELECT rowid AS position,lineage_id,object_type,object_id,operation_id,{columns} "
+        "FROM derivation_lineage WHERE rowid>? AND +profile_id=? AND +object_type<>'fact' "
+        "ORDER BY rowid LIMIT ?", (after, profile_id, batch)))
+    if not rows:
+        return [], []
+    objects = _objects(db, profile_id, rows)
+    doomed: list[str] = []
+    for row in rows:
+        operation = operations.get(str(row["operation_id"]))
+        record = None if operation is None else _expected(row, profile_id, operation, objects)
+        same = record is not None and dl._row_values(record) == tuple(row[c] for c in dl._COMPARED)
+        counts = redundant if same else kept
+        counts[str(row["object_type"])] = counts.get(str(row["object_type"]), 0) + 1
+        if same:
+            doomed.append(str(row["lineage_id"]))
+    return rows, doomed
+
+
 def cleanup(
     db: Any,
     *,
@@ -153,29 +177,17 @@ def cleanup(
             if (budget_s is not None and time.monotonic() - started >= budget_s) or (
                     should_stop is not None and should_stop()):
                 return CleanupReport(redundant, kept, deleted, done=False)
-            columns = ",".join(dl._COMPARED)
-            rows = list(db.execute(
-                f"SELECT rowid AS position,lineage_id,object_type,object_id,operation_id,{columns} "
-                "FROM derivation_lineage WHERE rowid>? AND +profile_id=? AND +object_type<>'fact' "
-                "ORDER BY rowid LIMIT ?", (cursor.get(profile_id, 0), profile_id, batch)))
+            # Read, compare and delete in one transaction: an edge erased or a summary changed in between
+            # must not leave a row removed that derivation can no longer produce.
+            with (db.transaction() if not dry_run else nullcontext()):
+                rows, doomed = _examine(db, profile_id, operations, cursor.get(profile_id, 0), batch,
+                                        redundant, kept)
+                if doomed and not dry_run:
+                    db.execute(f"DELETE FROM derivation_lineage WHERE object_type<>'fact' "
+                               f"AND lineage_id IN ({_marks(doomed)})", tuple(doomed))
+                    deleted += len(doomed)
             if not rows:
                 break
-            objects = _objects(db, profile_id, rows)
-            doomed: list[str] = []
-            for row in rows:
-                object_type = str(row["object_type"])
-                operation = operations.get(str(row["operation_id"]))
-                record = None if operation is None else _expected(row, profile_id, operation, objects)
-                same = record is not None and dl._row_values(record) == tuple(row[c] for c in dl._COMPARED)
-                (redundant if same else kept)[object_type] = (redundant if same else kept).get(object_type, 0) + 1
-                if same:
-                    doomed.append(str(row["lineage_id"]))
-            if doomed and not dry_run:
-                with db.transaction():
-                    db.execute(
-                        f"DELETE FROM derivation_lineage WHERE object_type<>'fact' "
-                        f"AND lineage_id IN ({_marks(doomed)})", tuple(doomed))
-                deleted += len(doomed)
             cursor[profile_id] = int(rows[-1]["position"])
     if deleted:
         logger.info("lineage cleanup removed %d row(s) that are derived on demand", deleted)

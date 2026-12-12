@@ -127,12 +127,25 @@ def _keychain_usable() -> bool:
     return keychain_usable()
 
 
+_NO_KEYCHAIN_WORDS = ("this session cannot reach your login keychain, so nothing was stored or removed there; "
+                      "run SuperLocalMemory from your normal login session and try again")
+
+
+def _keychain_refuses_writes() -> bool:
+    from superlocalmemory.trust.signing_key import keychain_refuses_writes
+
+    return keychain_refuses_writes()
+
+
 def _store_credential(key: str, value: str) -> bool:
     """Store a credential in the OS keychain (macOS/Windows/Linux).
 
     Falls back to a plaintext local file (owner read/write only, 0o600) on
     headless Linux or if the keyring backend is unavailable.
     """
+    if _keychain_refuses_writes():
+        logger.warning("%s was NOT stored: %s", key, _NO_KEYCHAIN_WORDS)
+        return False
     # Try OS keychain first (macOS Keychain, Windows Credential Locker, Linux SecretService)
     try:
         if _keychain_usable():
@@ -231,6 +244,9 @@ def _delete_credential(key: str) -> bool:
     except Exception as exc:
         logger.warning("Failed to delete credential '%s' from fallback store: %s", key, exc)
 
+    if _keychain_refuses_writes():
+        logger.warning("%s: %s", key, _NO_KEYCHAIN_WORDS)
+        return False  # the file copy is gone; a keychain copy may remain
     return deleted
 
 
@@ -379,8 +395,9 @@ def connect_google_drive(auth_code: str, redirect_uri: str) -> dict[str, Any]:
 
         # Store refresh token in keychain
         cred_key = "gdrive_refresh_token"
-        _store_credential(cred_key, creds.refresh_token or "")
-        _store_credential("gdrive_access_token", creds.token or "")
+        if not (_store_credential(cred_key, creds.refresh_token or "")
+                and _store_credential("gdrive_access_token", creds.token or "")):
+            return {"error": f"The Google sign-in was not stored: {_NO_KEYCHAIN_WORDS}."}
 
         # Get user email for display
         from googleapiclient.discovery import build
@@ -576,7 +593,8 @@ def connect_github(pat: str, repo_name: str = "slm-backup") -> dict[str, Any]:
 
         # Store PAT in keychain
         cred_key = "github_pat"
-        _store_credential(cred_key, pat)
+        if not _store_credential(cred_key, pat):
+            return {"error": f"The GitHub token was not stored: {_NO_KEYCHAIN_WORDS}."}
 
         # Register destination
         dest_id = add_destination(

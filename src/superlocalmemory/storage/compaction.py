@@ -169,7 +169,8 @@ def needs_full_vacuum(report: dict[str, Any]) -> bool:
     return report["auto_vacuum"] != "incremental" or report["reclaimable_bytes"] >= RECLAIM_FLOOR_BYTES
 
 
-def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None) -> VacuumResult:
+def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None,
+                safe_to_restore: Callable[[], bool] = lambda: True) -> VacuumResult:
     """Rewrite the file once, in incremental mode. The caller guarantees nothing else is writing it.
 
     Refuses without disk room or while a model switch is staging vectors. Verifies the result (integrity,
@@ -207,7 +208,12 @@ def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None =
             if not rowids_preserved(before_ids, after_ids):
                 raise CompactionError("the rewrite renumbered rows the full-text index depends on")
             mode = {0: "none", 1: "full", 2: "incremental"}[_pragma(conn, "auto_vacuum")]
-    except BaseException:
+    except BaseException as exc:
+        if not safe_to_restore():
+            # Something opened the store while it was being rewritten and may have written since: putting
+            # the old file back would lose that. Keep the copy and say where it is.
+            raise CompactionError(f"the rewrite failed while SuperLocalMemory was running again, so nothing "
+                                  f"was put back. A copy from before it is at {backup}") from exc
         shutil.copy2(backup, path)
         for suffix in ("-wal", "-shm"):
             Path(str(path) + suffix).unlink(missing_ok=True)

@@ -214,3 +214,27 @@ def test_the_backfill_alone_persists_every_position_it_seeded(tmp_path, monkeypa
     _db, new_counts, new_state = only_backfill(tmp_path / "new.db", chunk=500)
     assert new_counts == old_counts
     assert new_state == old_state
+
+
+def test_what_was_computed_is_written_even_if_the_loop_stops_part_way(tmp_path, monkeypatch) -> None:
+    """Positions are written a chunk at a time; an error in the middle must not drop the ones already made."""
+    real = maintenance._seed_langevin_position
+    made: list[str] = []
+
+    def fails_on_the_third(*args, **kwargs):
+        if len(made) == 2:
+            raise RuntimeError("stopped part way")
+        made.append(kwargs["fact_id"])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(maintenance, "_seed_langevin_position", fails_on_the_third)
+    path = tmp_path / "part.db"
+    db = _store(path)
+    missing = "SELECT count(*) FROM atomic_facts WHERE langevin_position IS NULL"
+    before = db.execute(missing)[0][0]
+    assert before >= 3, "the fixture must have something to seed"
+    try:
+        maintenance.run_maintenance(db, SLMConfig.for_mode(Mode.A))
+    except RuntimeError:
+        pass
+    assert db.execute(missing)[0][0] <= before - 2

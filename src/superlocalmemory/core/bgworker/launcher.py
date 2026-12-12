@@ -9,6 +9,7 @@ machine is tested against a fake handle and the real process is tested separatel
 from __future__ import annotations
 
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -36,18 +37,43 @@ class WorkerHandle(Protocol):
     def close(self) -> None: ...
 
 
+_OUTBOX_MAX = 256
+
+
 class PopenWorker:
     """A worker process behind pipes."""
 
     def __init__(self, proc: subprocess.Popen) -> None:
         self._proc = proc
         self.pid = proc.pid
-        self._write_lock = threading.Lock()
+        # Writes go through their own thread: the supervisor calls ``write`` while holding its lock, and a
+        # child that stops reading would otherwise block it, and every status request behind it.
+        self._outbox: queue.Queue[bytes | None] = queue.Queue(maxsize=_OUTBOX_MAX)
+        self._broken = False
+        self._writer = threading.Thread(target=self._write_loop, name="slm-bgworker-writer", daemon=True)
+        self._writer.start()
 
     def write(self, data: bytes) -> None:
-        with self._write_lock:
-            self._proc.stdin.write(data)
-            self._proc.stdin.flush()
+        """Queue ``data`` for the child. Raises ``OSError`` once the pipe has failed or the child stopped
+        taking messages."""
+        if self._broken:
+            raise OSError("the background worker's input is closed")
+        try:
+            self._outbox.put_nowait(data)
+        except queue.Full:
+            raise OSError("the background worker is not reading its input") from None
+
+    def _write_loop(self) -> None:
+        while True:
+            data = self._outbox.get()
+            if data is None:
+                return
+            try:
+                self._proc.stdin.write(data)
+                self._proc.stdin.flush()
+            except (OSError, ValueError, AttributeError):
+                self._broken = True
+                return
 
     def read_line(self) -> bytes | None:
         return p.read_line(self._proc.stdout)
@@ -71,6 +97,12 @@ class PopenWorker:
             return None
 
     def close(self) -> None:
+        self._broken = True
+        try:
+            self._outbox.put_nowait(None)
+        except queue.Full:
+            pass  # the writer is stuck on a dead child; the closed pipe ends it
+        self._writer.join(0.2)
         for stream in (self._proc.stdin, self._proc.stdout):
             try:
                 if stream is not None:

@@ -213,11 +213,13 @@ def move_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEFAUL
     if not for_switch and reindex_active(conn):
         raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
     root = _data_root(conn)
-    if root is not None and held(root):  # asked to stay inline (a downgrade): move nothing more
-        return ChunkResult(0, 0, None)
     conn.execute("SAVEPOINT fv_move")
     try:
         _flag(conn, 1)
+        if root is not None and held(root):  # asked to stay inline (a downgrade): move nothing more
+            _flag(conn, 0)
+            conn.execute("RELEASE fv_move")
+            return ChunkResult(0, 0, None)
         rows = conn.execute(
             f"SELECT fact_id, profile_id, {_COLS} FROM atomic_facts "
             f"WHERE fact_id > ? AND ({_ANY_INLINE}) ORDER BY fact_id LIMIT ?", (after, int(limit))).fetchall()

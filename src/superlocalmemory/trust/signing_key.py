@@ -114,6 +114,18 @@ def keychain_usable() -> bool:
         return False
 
 
+def keychain_refuses_writes() -> bool:
+    """True on a real machine whose login keychain cannot be seen from here.
+
+    Writing the secret to a plaintext file instead would be silent downgrade, so callers store
+    nothing and say so. A test run is not this case: it uses the file store by design.
+    """
+    try:
+        return keychain_blocked() == UNAVAILABLE_NO_LOGIN_KEYCHAIN
+    except Exception:  # noqa: BLE001 - cannot tell: do not put a secret in a file
+        return True
+
+
 def words(status: str) -> str:
     """The status in a sentence for a person."""
     return _WORDS.get(status, status)
@@ -379,4 +391,5 @@ def start_for_daemon(slm_home: Path | None = None, *, store: Any = None,
 __all__ = ["ACCOUNT", "KEY_BYTES", "KeychainKeyStore", "Loaded", "NO_KEY", "OFF", "READY",
            "READ_TIMEOUT_S", "SERVICE", "Signer", "StoreUnavailable", "UNAVAILABLE_STORE",
            "UNAVAILABLE_TIMEOUT", "UNAVAILABLE_UNREADABLE", "current", "install", "key_id_of",
-           "keychain_blocked", "keychain_usable", "load", "retry_late_key", "start_for_daemon", "status", "words"]
+           "keychain_blocked", "keychain_refuses_writes",
+           "keychain_usable", "load", "retry_late_key", "start_for_daemon", "status", "words"]

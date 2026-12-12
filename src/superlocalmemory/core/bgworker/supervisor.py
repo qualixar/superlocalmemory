@@ -232,8 +232,20 @@ class Supervisor:
             self._by_key[job.key] = job
             return job.future
 
+    def _await_exit(self) -> None:
+        """Wait, without the lock, for a worker that is on its way out, so that reaping it under the lock
+        does not make ``submit`` and ``status`` wait with it."""
+        handle, reader = self._handle, self._reader
+        if handle is None or not (self._gone or handle.poll() is not None):
+            return
+        if handle.poll() is None:
+            handle.wait(2.0)
+        if reader is not None and reader is not threading.current_thread():
+            reader.join(2.0)
+
     def step(self) -> None:
         """One pass of the control logic at the current time."""
+        self._await_exit()
         with self._lock:
             now = self._clock()
             self._pump(now)
@@ -398,10 +410,13 @@ class Supervisor:
         if handle is None:
             return None
         code = handle.poll()
-        if code is None:
-            code = handle.wait(2.0)
+        if code is None:  # gone quiet but still running: end it, so the wait below is short
+            code = handle.wait(0.2)
+            if code is None:
+                self._kill()
+                code = handle.wait(2.0)
         if reader is not None and reader is not threading.current_thread():
-            reader.join(2.0)
+            reader.join(0.5)
         self._drain_inbox_for(self._gen)
         handle.close()
         self._handle, self._reader, self._gone = None, None, False

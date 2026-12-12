@@ -54,12 +54,29 @@ def _blocked(monkeypatch, reason: str | None) -> None:
     monkeypatch.setattr(sk, "keychain_blocked", lambda: reason)
 
 
-def test_cloud_backup_credentials_never_open_a_blocked_keychain(keyring_spy, monkeypatch):
-    _blocked(monkeypatch, sk.UNAVAILABLE_NO_LOGIN_KEYCHAIN)
+def test_cloud_backup_credentials_in_a_test_run_use_the_file_store(keyring_spy, monkeypatch):
+    _blocked(monkeypatch, sk.UNAVAILABLE_TEST_RUN)
     assert cb._store_credential("cloud_backup_key", "secret-value") is True
     assert cb._get_credential("cloud_backup_key") == "secret-value"  # the file fallback answers
     assert cb._delete_credential("cloud_backup_key") is True
     assert keyring_spy.asked == []
+
+
+def test_without_a_login_keychain_nothing_secret_is_written_to_a_file(keyring_spy, monkeypatch, tmp_path):
+    _blocked(monkeypatch, sk.UNAVAILABLE_NO_LOGIN_KEYCHAIN)
+    assert cb._store_credential("github_pat", "ghp_secret") is False
+    assert ingestion_credentials.store_credential("svc", "k", "secret-value") is False
+    written = [p for p in tmp_path.rglob("*") if p.is_file() and b"secret" in p.read_bytes()]
+    assert written == [] and keyring_spy.asked == []
+    assert cb._delete_credential("github_pat") is False  # a keychain copy may remain: not reported as done
+    assert ingestion_credentials.delete_credential("svc", "k") is False
+
+
+def test_without_a_login_keychain_an_earlier_file_copy_is_still_readable(keyring_spy, monkeypatch):
+    _blocked(monkeypatch, sk.UNAVAILABLE_TEST_RUN)
+    assert cb._store_credential("cloud_backup_key", "old") is True
+    _blocked(monkeypatch, sk.UNAVAILABLE_NO_LOGIN_KEYCHAIN)
+    assert cb._get_credential("cloud_backup_key") == "old"
 
 
 def test_cloud_backup_credentials_use_the_keychain_when_it_may_be_asked(keyring_spy, monkeypatch):

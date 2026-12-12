@@ -584,7 +584,7 @@ def _isolated_pass(db: Any, profile_id: str, damping: float, started: float,
 
 
 def _store_computed(db: Any, profile_id: str, started: float, notes: list[str],
-                    computed: dict[str, Any]) -> GraphMetricsReport:
+                    computed: dict[str, Any], lanes: Any = None) -> GraphMetricsReport:
     """Write rows computed here or in the child process; the report either way."""
     if computed.get("empty"):  # nothing visible: nothing written, as before
         return GraphMetricsReport(
@@ -605,7 +605,7 @@ def _store_computed(db: Any, profile_id: str, started: float, notes: list[str],
     engine, total = computed["engine"], computed["facts"]
     edges_n, connected_n, isolated_n = computed["edges"], computed["connected"], computed["isolated"]
     try:
-        removed = _write(db, profile_id, rows)
+        removed = _write(db, profile_id, rows, lanes)
     except Exception as exc:  # noqa: BLE001
         return GraphMetricsReport(
             profile_id=profile_id, engine=engine, facts=total,
@@ -648,7 +648,16 @@ def _yield_to_recalls() -> None:
         time.sleep(0.05)
 
 
-def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]]) -> int:
+def _between_recalls(items: list[Any], every: int):
+    """``items`` one by one, waiting for a running recall before each run of ``every``. The lane writer
+    gathers from here before it takes the write lock, so the wait never holds it."""
+    for index, item in enumerate(items):
+        if index % every == 0:
+            _yield_to_recalls()
+        yield item
+
+
+def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]], lanes: Any = None) -> int:
     """Replace this profile's rows, a bounded chunk per transaction.
 
     Deleting what is no longer visible is what makes the table a projection
@@ -673,18 +682,17 @@ def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]]) -> int:
     stale = sorted(existing - {row[0] for row in rows})
     with _short_connection(db) as conn:
         _ensure_bridge_column(conn)
-    for index in range(0, len(stale), 800):
-        _yield_to_recalls()  # a delete takes the same write lock as an insert
-        chunk = stale[index:index + 800]
-        placeholders = ",".join("?" for _ in chunk)
+
+    def delete_chunk(chunk: list[str]) -> None:
+        placeholders = ",".join("?" * len(chunk))
         with _short_connection(db) as conn:
             conn.execute(
                 f"DELETE FROM fact_importance WHERE profile_id = ? "
                 f"AND fact_id IN ({placeholders})",
                 (profile_id, *chunk),
             )
-    for index in range(0, len(rows), _WRITE_CHUNK):
-        _yield_to_recalls()
+
+    def upsert_chunk(chunk_rows: list[tuple[Any, ...]]) -> None:
         with _short_connection(db) as conn:
             conn.executemany(
                 "INSERT INTO fact_importance "
@@ -698,8 +706,19 @@ def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]]) -> int:
                 "  degree_centrality = excluded.degree_centrality, "
                 "  bridge_score = excluded.bridge_score, "
                 "  computed_at = excluded.computed_at",
-                rows[index:index + _WRITE_CHUNK],
+                chunk_rows,
             )
+
+    if lanes is not None:  # lane 2: short transactions that stand aside for a save
+        lanes.lane2_chunk(_between_recalls(stale, _WRITE_CHUNK), delete_chunk)
+        lanes.lane2_chunk(_between_recalls(rows, _WRITE_CHUNK), upsert_chunk)
+    else:
+        for index in range(0, len(stale), 800):
+            _yield_to_recalls()  # a delete takes the same write lock as an insert
+            delete_chunk(stale[index:index + 800])
+        for index in range(0, len(rows), _WRITE_CHUNK):
+            _yield_to_recalls()
+            upsert_chunk(rows[index:index + _WRITE_CHUNK])
     return len(stale)
 
 
