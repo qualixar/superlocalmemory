@@ -630,7 +630,7 @@ class MaintenanceScheduler:
             self._record_step("vector move", False, str(exc))
 
     #: Seconds one cycle spends removing redundant lineage from a store written at ``full``.
-    _LINEAGE_CLEANUP_BUDGET_S = 10.0
+    _LINEAGE_CLEANUP_BUDGET_S = 20.0
 
     def _lineage_cleanup_pass(self) -> None:
         """Remove lineage rows that are derived on demand, a slice per cycle (plan 4.2.37, 2.4).
@@ -645,7 +645,7 @@ class MaintenanceScheduler:
             if not lineage_cleanup.enabled() or getattr(self, "_lineage_cleaned", False):
                 return
             if not hasattr(self, "_lineage_cursor"):
-                self._lineage_cursor: dict[str, str] = {}
+                self._lineage_cursor: dict[str, int] = {}
             report = lineage_cleanup.cleanup(
                 self._db, budget_s=self._LINEAGE_CLEANUP_BUDGET_S,
                 after=self._lineage_cursor, should_stop=lambda: not self._running)

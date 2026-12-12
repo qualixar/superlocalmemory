@@ -75,17 +75,19 @@ def _objects(db: Any, profile_id: str, rows: list[Any]) -> dict[str, dict[str, A
             for row in db.execute(sql.format(marks=_marks(list(chunk))), (profile_id, *chunk)):
                 found.setdefault(object_type, {})[str(row[0])] = value(row)
 
+    # ``+profile_id``: with a few hundred ids SQLite otherwise walks the profile index and reads the whole
+    # table for every chunk (764,000 edges: 270 microseconds a row instead of 2).
     read("graph_edge", "graph_edges",
-         "SELECT edge_id,source_id,target_id FROM graph_edges WHERE profile_id=? AND edge_id IN ({marks})",
+         "SELECT edge_id,source_id,target_id FROM graph_edges WHERE +profile_id=? AND edge_id IN ({marks})",
          lambda r: (str(r[1]), str(r[2])))
     read("entity_summary", "entity_profiles",
          "SELECT profile_entry_id,fact_ids_json FROM entity_profiles "
-         "WHERE profile_id=? AND profile_entry_id IN ({marks})", lambda r: r[1])
+         "WHERE +profile_id=? AND profile_entry_id IN ({marks})", lambda r: r[1])
     read("memory_scene", "memory_scenes",
-         "SELECT scene_id,fact_ids_json FROM memory_scenes WHERE profile_id=? AND scene_id IN ({marks})",
+         "SELECT scene_id,fact_ids_json FROM memory_scenes WHERE +profile_id=? AND scene_id IN ({marks})",
          lambda r: r[1])
     read("index_bm25", "bm25_tokens",
-         "SELECT DISTINCT fact_id FROM bm25_tokens WHERE profile_id=? AND fact_id IN ({marks})",
+         "SELECT DISTINCT fact_id FROM bm25_tokens WHERE +profile_id=? AND fact_id IN ({marks})",
          lambda r: True)
     return found
 
@@ -126,12 +128,13 @@ def cleanup(
     should_stop: Callable[[], bool] | None = None,
     batch: int = _BATCH,
     scope: str | None = None,
-    after: dict[str, str] | None = None,
+    after: dict[str, int] | None = None,
 ) -> CleanupReport:
     """Remove (or with ``dry_run`` only count) the rows derivation reproduces.
 
-    ``after`` maps a profile to the last lineage id already examined and is updated in place, so a caller that
-    runs in slices (the maintenance cycle) goes on where it stopped.
+    ``after`` maps a profile to the last table row already examined and is updated in place, so a caller that
+    runs in slices (the maintenance cycle) goes on where it stopped. Rows are walked in table order: the ids are
+    hashes, and walking them in id order read a 3 GB store at random.
     """
     if not dl._table_exists(db, "derivation_lineage"):
         return CleanupReport()
@@ -152,9 +155,9 @@ def cleanup(
                 return CleanupReport(redundant, kept, deleted, done=False)
             columns = ",".join(dl._COMPARED)
             rows = list(db.execute(
-                f"SELECT lineage_id,object_type,object_id,operation_id,{columns} FROM derivation_lineage "
-                "WHERE lineage_id>? AND +profile_id=? AND +object_type<>'fact' ORDER BY lineage_id LIMIT ?",
-                (cursor.get(profile_id, ""), profile_id, batch)))
+                f"SELECT rowid AS position,lineage_id,object_type,object_id,operation_id,{columns} "
+                "FROM derivation_lineage WHERE rowid>? AND +profile_id=? AND +object_type<>'fact' "
+                "ORDER BY rowid LIMIT ?", (cursor.get(profile_id, 0), profile_id, batch)))
             if not rows:
                 break
             objects = _objects(db, profile_id, rows)
@@ -173,7 +176,7 @@ def cleanup(
                         f"DELETE FROM derivation_lineage WHERE object_type<>'fact' "
                         f"AND lineage_id IN ({_marks(doomed)})", tuple(doomed))
                 deleted += len(doomed)
-            cursor[profile_id] = str(rows[-1]["lineage_id"])
+            cursor[profile_id] = int(rows[-1]["position"])
     if deleted:
         logger.info("lineage cleanup removed %d row(s) that are derived on demand", deleted)
     return CleanupReport(redundant, kept, deleted)

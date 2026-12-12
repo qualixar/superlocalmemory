@@ -99,7 +99,7 @@ def test_running_twice_removes_nothing_the_second_time(full_store) -> None:
 
 def test_small_slices_resume_where_they_stopped(full_store) -> None:
     rows, before = _secondary(full_store), _exported(full_store)
-    cursor: dict[str, str] = {}
+    cursor: dict[str, int] = {}
     slices, deleted = 0, 0
     while True:
         calls = iter([False, True])  # one batch, then stop
@@ -124,3 +124,30 @@ def test_the_background_switch(monkeypatch) -> None:
     assert cleanup_module.enabled()
     monkeypatch.setenv(cleanup_module.ENV_SWITCH, "0")
     assert not cleanup_module.enabled()
+
+
+def test_objects_are_looked_up_by_their_id_not_by_scanning_the_profile(full_store) -> None:
+    """With a few hundred ids SQLite preferred the profile index and read every edge for every chunk
+    (243 s instead of 6 s on a real store). The plan of each lookup must search by the object's id."""
+    seen: list[str] = []
+    real = full_store.execute
+
+    def record(sql, params=()):
+        seen.append(sql)
+        return real(sql, params)
+
+    full_store.execute = record
+    try:
+        cleanup(full_store, dry_run=True)
+    finally:
+        full_store.execute = real
+    lookups = {sql for sql in seen if " IN (" in sql}
+    assert len(lookups) == 4
+    with full_store.raw_connection() as conn:
+        for sql in lookups:
+            head, tail = sql.split(" IN (", 1)
+            many = f"{head} IN ({','.join('?' * 400)})"
+            assert tail.startswith("?")
+            plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {many}", ["a"] * 401)]
+            column = head.rsplit(" ", 1)[1]
+            assert any(f"{column}=?" in step for step in plan), (column, plan)
