@@ -96,6 +96,7 @@ def prepare(source: Path, workdir: Path, code: str, mode: str, interval_min: int
     config["base_dir"] = str(root)
     config["mode"] = mode
     config.setdefault("forgetting", {})["scheduler_interval_minutes"] = interval_min
+    config.setdefault("evolution", {})["enabled"] = False  # never start an outside model from a test copy
     (root / "config.json").write_text(json.dumps(config, indent=2))
     return root, home
 
@@ -163,7 +164,7 @@ def post(url: str, body: dict, timeout: float = 60.0) -> tuple[int, float]:
         return 0, (time.monotonic() - started) * 1000
 
 
-def drive(port: int, minutes: float, queries: list[str]) -> dict[str, list[dict]]:
+def drive(port: int, minutes: float, queries: list[str], recall_streams: int = 2) -> dict[str, list[dict]]:
     base = f"http://127.0.0.1:{port}"
     stop_at = time.monotonic() + minutes * 60
     started = time.monotonic()
@@ -193,8 +194,8 @@ def drive(port: int, minutes: float, queries: list[str]) -> dict[str, list[dict]
             i += 2
             time.sleep(max(0.0, 1.5 - (time.monotonic() - tick)))
 
-    threads = [threading.Thread(target=remember_loop), threading.Thread(target=recall_loop, args=(0,)),
-               threading.Thread(target=recall_loop, args=(1,))]
+    threads = [threading.Thread(target=remember_loop)]
+    threads += [threading.Thread(target=recall_loop, args=(n,)) for n in range(recall_streams)]
     for t in threads:
         t.start()
     for t in threads:
@@ -233,6 +234,7 @@ def run(args: argparse.Namespace) -> int:
     log = workdir / f"{args.code}-daemon.log"
     proc = start_daemon(args.code, root, home, args.port, log)
     report: dict = {"code": args.code, "mode": args.mode, "minutes": args.minutes, "interval_min": args.interval_min,
+                    "recall_streams": args.recall_streams,
                     "root": str(root), "port": args.port}
     try:
         deadline = time.monotonic() + args.start_timeout
@@ -251,7 +253,7 @@ def run(args: argparse.Namespace) -> int:
         for q in queries[:3]:  # warm the recall path before timing anything
             get(f"http://127.0.0.1:{args.port}/recall?q={urllib.parse.quote(q)}&limit=5&profile_id=default&fast=true",
                 timeout=180)
-        samples = drive(args.port, args.minutes, queries)
+        samples = drive(args.port, args.minutes, queries, args.recall_streams)
         report["remember"] = summarize(samples["remember"])
         report["recall"] = summarize(samples["recall"])
         report["remember_per_minute"] = per_minute(samples["remember"])
@@ -298,6 +300,7 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--minutes", type=float, default=8.0)
     r.add_argument("--interval-min", type=int, default=2)
     r.add_argument("--mode", default="a")
+    r.add_argument("--recall-streams", type=int, default=2, help="0 = remember only; 2 = the contention load")
     r.add_argument("--start-timeout", type=float, default=420.0)
     c = sub.add_parser("compare")
     c.add_argument("a", type=Path)
