@@ -20,7 +20,7 @@ import sqlite3
 import time
 import uuid
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +34,7 @@ from superlocalmemory.storage.entity_link_repair_junk import (
 
 RUNS = "entity_link_repair_runs"
 UNDO = "entity_link_repair_undo"
+TOUCHED = "entity_link_repair_touched"
 _CHUNK = 200
 _IN = 900  # bound parameters per IN (...) list
 
@@ -46,6 +47,10 @@ CREATE TABLE IF NOT EXISTS {UNDO} (
     run_id TEXT NOT NULL, seq INTEGER NOT NULL, profile_id TEXT NOT NULL,
     kind TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (run_id, seq)
 );
+CREATE TABLE IF NOT EXISTS entity_link_repair_touched (
+    run_id TEXT NOT NULL, profile_id TEXT NOT NULL, item_id TEXT NOT NULL,
+    PRIMARY KEY (run_id, profile_id, item_id)
+) WITHOUT ROWID;
 """
 
 
@@ -333,21 +338,113 @@ def apply_with_backup(db_path: str | Path, root: str | Path) -> dict[str, Any]:
     return {**apply(db_path), "backup": copy}
 
 
-def touched_ids(execute, run_ids: list[str]) -> frozenset[str]:
-    """Every fact, alias and junk-entity id the given runs changed (from their undo record).
+_KINDS = "('facts','aliases','junk_entities')"
 
-    ``execute(sql, params)`` returns rows; ids of undone runs are never re-planned."""
-    if not run_ids or not execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (UNDO,)):
+
+def _item_id(kind: str, item: Any) -> str:
+    return str(item[0] if kind == "facts" else
+               item["alias_id" if kind == "aliases" else "entity_id"])
+
+
+def _touched_from_undo(conn: sqlite3.Connection, run_id: str) -> list[tuple[str, str]]:
+    """``(profile_id, id)`` of every fact, alias and junk entity a run changed, read from
+    its undo payloads (ids only; the payload text is not kept)."""
+    out: list[tuple[str, str]] = []
+    for profile_id, kind, payload in conn.execute(
+            f"SELECT profile_id, kind, payload FROM {UNDO} WHERE run_id = ? AND kind IN "
+            f"{_KINDS}", (run_id,)):
+        out.extend((profile_id, _item_id(kind, item)) for item in json.loads(payload))
+    return out
+
+
+def _ensure_touched(conn: sqlite3.Connection) -> None:
+    """The ids table, for a store whose repairs ran before it existed."""
+    if not _table(conn, TOUCHED):
+        for statement in _DDL.split(";"):
+            if TOUCHED in statement:
+                conn.execute(statement)
+
+
+def _keep_touched(conn: sqlite3.Connection, run_id: str) -> int:
+    """Copy a run's ids into the touched table. Idempotent; returns ids seen."""
+    found = _touched_from_undo(conn, run_id)
+    if found:
+        _ensure_touched(conn)
+        conn.executemany(f"INSERT OR IGNORE INTO {TOUCHED} (run_id, profile_id, item_id) "
+                         "VALUES (?,?,?)", [(run_id, p, i) for p, i in found])
+    return len(found)
+
+
+def touched_ids(execute, run_ids: list[str]) -> frozenset[str]:
+    """Every fact, alias and junk-entity id the given runs changed.
+
+    ``execute(sql, params)`` returns rows; ids of undone runs are never re-planned.
+    The ids come from the touched table (written when a run is undone, and when an
+    undone run's undo record expires) and, for a run undone before that table
+    existed, from the undo payloads."""
+    if not run_ids:
         return frozenset()
     out: set[str] = set()
-    for run_id in run_ids:
-        for row in execute(f"SELECT kind, payload FROM {UNDO} WHERE run_id = ? AND kind IN "
-                           "('facts','aliases','junk_entities')", (run_id,)):
-            for item in json.loads(row[1]):
-                out.add(str(item[0] if row[0] == "facts" else
-                            item["alias_id" if row[0] == "aliases" else "entity_id"]))
+
+    def has(name: str) -> bool:
+        return bool(execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
+                            (name,)))
+
+    if has(TOUCHED):
+        for run_id in run_ids:
+            out.update(str(r[0]) for r in execute(
+                f"SELECT item_id FROM {TOUCHED} WHERE run_id = ?", (run_id,)))
+    if has(UNDO):
+        for run_id in run_ids:
+            for row in execute(f"SELECT kind, payload FROM {UNDO} WHERE run_id = ? AND kind "
+                               f"IN {_KINDS}", (run_id,)):
+                out.update(_item_id(row[0], item) for item in json.loads(row[1]))
     return frozenset(out)
+
+
+def _expired_on(conn: sqlite3.Connection, run_id: str) -> str | None:
+    row = conn.execute(f"SELECT json_extract(summary_json, '$.undo_expired_at') FROM {RUNS} "
+                       "WHERE run_id = ?", (run_id,)).fetchone()
+    return row[0] if row and row[0] else None
+
+
+def expire_undo(conn: sqlite3.Connection, older_than_days: int, *,
+                now: datetime | None = None) -> int:
+    """Delete the undo rows of runs older than ``older_than_days``; returns rows deleted.
+
+    ``older_than_days`` of 0 or less means "never" (nothing is deleted). One run per
+    transaction (a savepoint, so a caller's open transaction is respected). A run
+    that was undone first has its ids copied to the touched table, because that set is
+    what keeps the next repair from re-applying what a person undid; a run never
+    undone keeps nothing and is refused by ``undo`` from then on, naming the day. Run
+    rows and summaries stay. Safe to repeat: a second pass finds no undo rows.
+    """
+    if older_than_days <= 0 or not _table(conn, RUNS) or not _table(conn, UNDO):
+        return 0
+    moment = now or datetime.now(UTC)
+    cutoff = (moment - timedelta(days=int(older_than_days))).isoformat()
+    runs = conn.execute(
+        f"SELECT r.run_id, r.undone_at FROM {RUNS} r WHERE r.created_at < ? AND EXISTS "
+        f"(SELECT 1 FROM {UNDO} u WHERE u.run_id = r.run_id)", (cutoff,)).fetchall()
+    deleted = 0
+    for run_id, undone_at in runs:
+        conn.execute("SAVEPOINT undo_expiry")
+        try:
+            if undone_at:
+                _keep_touched(conn, run_id)
+            deleted += conn.execute(f"DELETE FROM {UNDO} WHERE run_id = ?",
+                                    (run_id,)).rowcount
+            conn.execute(
+                f"UPDATE {RUNS} SET summary_json = json_set(summary_json, "
+                "'$.undo_expired_at', ?) WHERE run_id = ? AND "
+                "json_extract(summary_json, '$.undo_expired_at') IS NULL",
+                (moment.isoformat(), run_id))
+        except BaseException:
+            conn.execute("ROLLBACK TO undo_expiry")
+            conn.execute("RELEASE undo_expiry")
+            raise
+        conn.execute("RELEASE undo_expiry")
+    return deleted
 
 
 class UndoRefused(RuntimeError):
@@ -379,6 +476,11 @@ def _load_undo(conn: sqlite3.Connection, run_id: str) -> dict[str, list]:
     row = conn.execute(f"SELECT undone_at FROM {RUNS} WHERE run_id = ?", (run_id,)).fetchone()
     if row is None:
         raise UndoRefused(f"no entity repair run {run_id!r} in this store")
+    expired = _expired_on(conn, run_id)
+    if expired:
+        raise UndoRefused(
+            f"the undo record of run {run_id} expired on {expired[:10]}; restore the backup "
+            f"taken before the repair ({BACKUP_LABEL}) instead")
     if row[0]:
         raise UndoRefused(f"run {run_id} was already undone at {row[0]}")
     parts: dict[str, list] = {}
@@ -492,9 +594,10 @@ def _undo_in(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
         by_profile.setdefault(p, []).extend((row["source_id"], row["target_id"]))
     for p, facts in by_profile.items():
         _enqueue_projection(conn, p, facts)
+    _keep_touched(conn, run_id)  # the skip set must not depend on the record's age
     conn.execute(f"UPDATE {RUNS} SET undone_at = ? WHERE run_id = ?", (_now(), run_id))
     return out
 
 
-__all__ = ["BACKUP_LABEL", "RUNS", "UNDO", "UndoRefused", "apply", "apply_with_backup",
-           "count_effects", "touched_ids", "undo"]
+__all__ = ["BACKUP_LABEL", "RUNS", "TOUCHED", "UNDO", "UndoRefused", "apply",
+           "apply_with_backup", "count_effects", "expire_undo", "touched_ids", "undo"]

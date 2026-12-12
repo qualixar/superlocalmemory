@@ -583,7 +583,7 @@ class MaintenanceScheduler:
             )
 
     def _diagnostics_retention_pass(self) -> None:
-        """Bookkeeping that ``diagnostics.level`` bounds: old tool-event text.
+        """Bookkeeping that ``diagnostics.level`` bounds: old tool-event text, old undo rows.
 
         Each step reads this store's own setting, so ``full`` leaves everything
         and a failure in one step never stops the next (it is recorded, and
@@ -597,6 +597,25 @@ class MaintenanceScheduler:
             self._record_step("tool event slimming", True)
         except Exception as exc:  # noqa: BLE001
             self._record_step("tool event slimming", False, str(exc))
+        # Repair undo rows older than diagnostics.undo_expiry_days (0 = never; full keeps
+        # 90). One recorded step per store, each under the daemon's single-writer lock,
+        # one run per transaction.
+        from superlocalmemory.storage import entity_link_repair_apply, integrity_receipts
+
+        for step, expire in (("entity undo expiry", entity_link_repair_apply.expire_undo),
+                             ("integrity undo expiry", integrity_receipts.expire_undo)):
+            try:
+                from superlocalmemory.core.config import diagnostics_for_db
+
+                days = diagnostics_for_db(self._db).undo_expiry_days
+                if days > 0:
+                    with self._db.raw_connection() as conn:
+                        removed = expire(conn, days)
+                    if removed:
+                        logger.info("%s: deleted %d undo rows", step, removed)
+                self._record_step(step, True)
+            except Exception as exc:  # noqa: BLE001
+                self._record_step(step, False, str(exc))
 
     def _run(self) -> None:
         """Execute maintenance + auto-backup check, then schedule next run."""

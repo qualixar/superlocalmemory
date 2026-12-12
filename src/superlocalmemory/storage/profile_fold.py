@@ -70,8 +70,8 @@ DELETE  activation_cache, backup_destinations, behavioral_assertions,
         behavioral_patterns, community_summaries, compliance_audit,
         artifact_versions, compiled_pages, core_memory_blocks, cross_platform_sync_log,
         entity_communities,
-        entity_link_repair_undo, graph_generation, judge_certificate_starts,
-        judge_certificates, memory_kind_runs,
+        entity_link_repair_touched, entity_link_repair_undo, graph_generation,
+        judge_certificate_starts, judge_certificates, memory_kind_runs,
         memory_slots, mesh_events, mesh_locks, mesh_messages, mesh_peers, mesh_state,
         page_citations, pending_outcomes, persona_summary, proposal_sets, proposals,
         rbac_memberships,
@@ -247,6 +247,8 @@ DECISIONS: dict[str, tuple[str, str]] = {
     "mesh_state": (DELETE, "live coordination"),
     "entity_link_repair_undo": (DELETE, "undo record of an entity link repair; it names "
                                         "the deleted profile's rows and cannot apply after"),
+    "entity_link_repair_touched": (DELETE, "ids an undone repair touched; they name the "
+                                           "deleted profile's rows"),
     # Created lazily by the feature that uses them, so only a store in use for a while
     # has them; unclassified, they refused every delete on such a store (#356).
     "memory_events": (DELETE, "the event bus's activity log (infra/event_bus.py): derived, "
