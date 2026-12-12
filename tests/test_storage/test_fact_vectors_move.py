@@ -153,3 +153,22 @@ def test_status_counts(conn) -> None:
     assert s == {"facts": N + 1, "inline": N, "side": N}  # the mirror triggers already copied them
     mv.run(conn)
     assert mv.status(conn) == {"facts": N + 1, "inline": 0, "side": N}
+
+
+def test_deleting_a_memory_and_deleting_a_profile_take_the_side_vectors_with_their_facts(conn) -> None:
+    """Erasure reaches facts by cascade (a memory) and by profile; the delete trigger sits on the fact."""
+    conn.execute("PRAGMA foreign_keys = ON")
+    conn.execute("INSERT OR IGNORE INTO memories (memory_id, profile_id, content) VALUES ('m', 'default', 'x')")
+    mv.run(conn)
+    assert len(_side(conn)) == N
+    conn.execute("DELETE FROM memories WHERE memory_id = 'm'")
+    assert conn.execute("SELECT COUNT(*) FROM atomic_facts WHERE memory_id = 'm'").fetchone()[0] == 0
+    assert _side(conn) == {}, "a cascade delete left vectors behind"
+    conn.execute("INSERT OR IGNORE INTO profiles (profile_id, name) VALUES ('gone', 'gone')")
+    conn.execute("INSERT INTO memories (memory_id, profile_id, content) VALUES ('m2', 'gone', 'x')")
+    conn.execute("INSERT INTO atomic_facts (fact_id, memory_id, profile_id, content, embedding) "
+                 "VALUES ('p1', 'm2', 'gone', 'c', ?)", (b"\x05" * 32,))
+    mv.run(conn)
+    assert "p1" in _side(conn)
+    conn.execute("DELETE FROM atomic_facts WHERE profile_id = 'gone'")
+    assert "p1" not in _side(conn)
