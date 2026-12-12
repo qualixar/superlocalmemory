@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import importlib
 import re
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
@@ -32,6 +33,23 @@ _NAME = re.compile(r"^[a-z][a-z0-9_]{0,40}$")
 
 class UnknownFamily(KeyError):
     """A job named a family that is not registered."""
+
+
+class Drained(Exception):
+    """Raised by a ``compute`` that stopped early because the worker was told to drain.
+
+    The job is reported as not done and the daemon resubmits it (its key makes the replay harmless).
+    """
+
+
+#: Set in the worker process when the daemon asks it to drain. A ``compute`` that works in chunks
+#: polls :func:`should_stop` between chunks and raises :class:`Drained`; one that cannot simply runs
+#: on, and the supervisor's drain wait ends in a kill after 5 s (the job is redone).
+DRAIN_REQUESTED = threading.Event()
+
+
+def should_stop() -> bool:
+    return DRAIN_REQUESTED.is_set()
 
 
 def _accept_any(payload: dict[str, Any]) -> None:
@@ -105,5 +123,5 @@ def load_builtin() -> None:
     importlib.import_module("superlocalmemory.core.bgworker.jobs")
 
 
-__all__ = ["FAMILIES", "HOST_PROCESS", "HOST_THREAD", "JobFamily", "UnknownFamily", "check_payload", "get",
-           "load_builtin", "register"]
+__all__ = ["DRAIN_REQUESTED", "FAMILIES", "HOST_PROCESS", "HOST_THREAD", "Drained", "JobFamily", "UnknownFamily",
+           "check_payload", "get", "load_builtin", "register", "should_stop"]
