@@ -30,6 +30,17 @@ def _credential_dir() -> Path:
     return Path(_CRED_DIR) if _CRED_DIR is not None else state_path("credentials")
 
 
+def _no_keyring_here(exc: Exception) -> bool:
+    """Whether this machine simply has no keychain (headless Linux), where the owner-only file is the store."""
+    if isinstance(exc, ImportError):
+        return True
+    try:
+        from keyring.errors import NoKeyringError
+    except ImportError:
+        return True
+    return isinstance(exc, NoKeyringError)
+
+
 def store_credential(service: str, key: str, value: str) -> bool:
     """Store a credential securely. Returns True on success."""
     if keychain_refuses_writes():
@@ -42,8 +53,11 @@ def store_credential(service: str, key: str, value: str) -> bool:
             keyring.set_password(f"{_SERVICE_PREFIX}-{service}", key, value)
             logger.debug("Stored %s/%s in OS keychain", service, key)
             return True
-    except Exception:
-        pass
+    except Exception as exc:
+        if not _no_keyring_here(exc):  # there IS a keychain and it refused: do not quietly use a plain file
+            logger.warning("%s/%s was NOT stored: the keychain refused it (%s)", service, key,
+                           type(exc).__name__)
+            return False
 
     # Fallback: restricted-permission file (0600) when no OS keychain is present
     try:

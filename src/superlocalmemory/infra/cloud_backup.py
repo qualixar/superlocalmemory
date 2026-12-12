@@ -154,8 +154,9 @@ def _store_credential(key: str, value: str) -> bool:
             return True
     except (ImportError, _NoKeyringError):
         pass  # No keyring backend — use fallback
-    except Exception as exc:
-        logger.debug("Keyring store failed, using fallback: %s", exc)
+    except Exception as exc:  # there IS a keychain and it refused: do not quietly use a plain file
+        logger.warning("%s was NOT stored: the keychain refused it (%s)", key, type(exc).__name__)
+        return False
 
     # Fallback: plaintext local file, atomic write at 0o600 from creation
     try:

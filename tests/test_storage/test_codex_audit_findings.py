@@ -116,3 +116,106 @@ def test_only_an_immediate_transaction_owns_the_write_lock_from_its_first_line(t
     with db.transaction(immediate=name == "immediate"):
         db.execute("SELECT 1")
         assert _another_process_can_write(db.db_path) is (name == "deferred")
+
+
+# ---- H3, M5, L2: the downgrade and the move -----------------------------------------------------------------
+def _split_store(tmp_path: Path):
+    from superlocalmemory.storage import fact_vectors_move as mv
+    from superlocalmemory.storage.migrations import M086_fact_vectors as M086
+
+    db = open_store(tmp_path / "memory.db")
+    seed(db)
+    with db.raw_connection() as conn:
+        conn.execute("UPDATE atomic_facts SET embedding = ?", (b"\x01" * 16,))
+        M086.apply(conn)
+        mv.ensure_guards(conn)
+    return db
+
+
+def test_preparing_to_go_back_holds_the_mover_before_it_checks_and_lets_go_when_refused(tmp_path,
+                                                                                       monkeypatch) -> None:
+    from superlocalmemory.storage import _downgrade
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    db = _split_store(tmp_path)
+    seen: list[bool] = []
+
+    def refuses(learning_db, memory_db, target):
+        seen.append(mv.held(tmp_path))
+        return ["something is not ready"]
+
+    monkeypatch.setattr(_downgrade, "_blockers", refuses)
+    with pytest.raises(_downgrade.DowngradeRefusedError):
+        _downgrade.prepare_downgrade(requested_by="test", data_root=tmp_path, memory_db=db.db_path,
+                                     learning_db=tmp_path / "learning.db")
+    assert seen == [True] and not mv.held(tmp_path)
+
+
+def test_the_census_waits_for_a_chunk_being_moved(tmp_path: Path) -> None:
+    import threading
+    import time
+
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    db = _split_store(tmp_path)
+    mover = sqlite3.connect(db.db_path, isolation_level=None, check_same_thread=False)
+    mover.execute("BEGIN IMMEDIATE")
+    mv.move_chunk(mover)  # moved, not yet committed
+    threading.Thread(target=lambda: (time.sleep(0.5), mover.execute("COMMIT")), daemon=True).start()
+    assert mv.moved_out(db.db_path) == 3
+    mover.close()
+
+
+def test_a_model_switch_admitted_just_before_the_move_is_seen(tmp_path: Path, monkeypatch) -> None:
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    db = _split_store(tmp_path)
+    asked: list[bool] = []
+
+    def switch_running(conn) -> bool:
+        asked.append(conn.in_transaction)
+        return True
+
+    monkeypatch.setattr(mv, "reindex_active", switch_running)
+    with db.raw_connection() as conn:
+        for chunk in (mv.move_chunk, mv.restore_chunk):
+            with pytest.raises(mv.MoveError, match="model switch"):
+                chunk(conn)
+    assert asked == [True, True], "asked while this connection holds the write transaction"
+
+
+def test_a_full_disk_reports_itself_not_the_clean_up(tmp_path: Path) -> None:
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    db = _split_store(tmp_path)
+    conn = sqlite3.connect(db.db_path, isolation_level=None)
+    conn.execute("UPDATE atomic_facts SET embedding = zeroblob(600000)")
+    conn.execute("DELETE FROM fact_vectors")  # drop the mirrored copies, so the move needs new pages
+    conn.execute("VACUUM")
+    pages = conn.execute("PRAGMA page_count").fetchone()[0]
+    conn.execute(f"PRAGMA max_page_count = {pages}")
+    with pytest.raises(sqlite3.OperationalError, match="full"):
+        mv.move_chunk(conn)
+    assert conn.execute("SELECT count(*) FROM atomic_facts WHERE length(embedding) = 600000").fetchone()[0] == 3
+    conn.close()
+
+
+# ---- H2 --------------------------------------------------------------------------------------------------
+def test_a_keychain_that_refuses_the_secret_leaves_nothing_on_disk(tmp_path: Path, monkeypatch) -> None:
+    import sys
+
+    import superlocalmemory.infra.cloud_backup as cb
+    from superlocalmemory.ingestion import credentials as ingestion
+    from superlocalmemory.trust import signing_key as sk
+
+    class _Locked:
+        def set_password(self, *args):
+            raise RuntimeError("errSecInteractionNotAllowed")
+
+    monkeypatch.setitem(sys.modules, "keyring", _Locked())
+    monkeypatch.setattr(sk, "keychain_blocked", lambda: None)
+    monkeypatch.setattr(cb, "MEMORY_DIR", tmp_path / "data")
+    monkeypatch.setattr(ingestion, "_CRED_DIR", tmp_path / "creds")
+    assert cb._store_credential("github_pat", "ghp_secret") is False
+    assert ingestion.store_credential("svc", "k", "another-secret") is False
+    assert [p for p in tmp_path.rglob("*") if p.is_file() and b"secret" in p.read_bytes()] == []

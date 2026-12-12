@@ -28,6 +28,7 @@ import hashlib
 import sqlite3
 import time
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -179,10 +180,11 @@ def moved_out(db_path: str | Path) -> int:
     if not Path(db_path).exists():
         return 0
     try:
-        conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+        conn = sqlite3.connect(f"file:{db_path}?mode=rw", uri=True, timeout=30, isolation_level=None)
     except sqlite3.Error:
         return -1
     try:
+        conn.execute("BEGIN IMMEDIATE")  # a chunk being moved right now commits first, then is counted
         if not ready(conn):
             return 0
         only_side = " OR ".join(f"(v.{c} IS NOT NULL AND a.{c} IS NULL)" for c in COLUMNS)
@@ -210,12 +212,12 @@ def move_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEFAUL
         raise MoveError("fact_vectors is not set up (M086 has not run)")
     if not guards_in_place(conn):
         raise MoveError("the vector-change triggers have no guard yet; call ensure_guards first")
-    if not for_switch and reindex_active(conn):
-        raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
     root = _data_root(conn)
     conn.execute("SAVEPOINT fv_move")
     try:
         _flag(conn, 1)
+        if not for_switch and reindex_active(conn):  # asked once the write lock is ours
+            raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
         if root is not None and held(root):  # asked to stay inline (a downgrade): move nothing more
             _flag(conn, 0)
             conn.execute("RELEASE fv_move")
@@ -250,8 +252,11 @@ def move_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEFAUL
         _flag(conn, 0)
         conn.execute("RELEASE fv_move")
     except BaseException:
-        conn.execute("ROLLBACK TO fv_move")
-        conn.execute("RELEASE fv_move")
+        # A full disk makes SQLite end the transaction itself; the savepoint is then already gone and the
+        # first error is the one worth raising.
+        with suppress(sqlite3.OperationalError):
+            conn.execute("ROLLBACK TO fv_move")
+            conn.execute("RELEASE fv_move")
         raise
     return ChunkResult(len(rows), mismatched, rows[-1][0])
 
@@ -266,11 +271,11 @@ def restore_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEF
         raise MoveError("fact_vectors is not set up (M086 has not run)")
     if not guards_in_place(conn):
         raise MoveError("the vector-change triggers have no guard yet; call ensure_guards first")
-    if reindex_active(conn):
-        raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
     conn.execute("SAVEPOINT fv_restore")
     try:
         _flag(conn, 1)
+        if reindex_active(conn):  # asked once the write lock is ours
+            raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
         rows = conn.execute(
             f"SELECT v.fact_id, {', '.join('v.' + c for c in COLUMNS)} FROM fact_vectors v "
             f"JOIN atomic_facts a ON a.fact_id = v.fact_id "
@@ -297,8 +302,11 @@ def restore_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEF
         _flag(conn, 0)
         conn.execute("RELEASE fv_restore")
     except BaseException:
-        conn.execute("ROLLBACK TO fv_restore")
-        conn.execute("RELEASE fv_restore")
+        # A full disk makes SQLite end the transaction itself; the savepoint is then already gone and the
+        # first error is the one worth raising.
+        with suppress(sqlite3.OperationalError):
+            conn.execute("ROLLBACK TO fv_restore")
+            conn.execute("RELEASE fv_restore")
         raise
     return ChunkResult(len(rows), 0, rows[-1][0])
 
