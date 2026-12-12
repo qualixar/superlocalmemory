@@ -89,6 +89,22 @@ def get_many(conn: sqlite3.Connection, fact_ids: Sequence[str],
     return out
 
 
+def col_expr(conn: Any, column: str, *, table: str = "atomic_facts") -> str:
+    """The SQL expression for one vector column of a fact, for use inside a query over ``table``.
+
+    Side value first, inline value as the fallback: ``COALESCE((SELECT v.c FROM fact_vectors v WHERE
+    v.fact_id = t.fact_id), t.c)``. A correlated subquery, so it adds no column names to the query and the
+    caller's own WHERE and ORDER BY stay exactly as they were. On a store without M086 it is just ``t.c``.
+    Put it in a SELECT list (``{expr} AS embedding``) or a condition (``{expr} IS NULL``). ``table`` is the
+    name or alias the query gives ``atomic_facts``.
+    """
+    (col,) = _check_columns([column])
+    if not has_table(conn):
+        return f"{table}.{col}"
+    return (f"COALESCE((SELECT v.{col} FROM fact_vectors v WHERE v.fact_id = {table}.fact_id), "
+            f"{table}.{col})")
+
+
 def overlay(conn: Any, rows: Sequence[dict[str, Any]]) -> None:
     """Fill the vector columns of fact row dicts (``SELECT *`` results) from the side table, in place.
 
@@ -217,5 +233,5 @@ def after_inline_swap(conn: sqlite3.Connection) -> int:
     ).rowcount
 
 
-__all__ = ["COLUMNS", "SplitStoreSwitchError", "after_inline_swap", "clear", "delete", "get",
+__all__ = ["COLUMNS", "SplitStoreSwitchError", "after_inline_swap", "clear", "col_expr", "delete", "get",
            "get_many", "has_table", "inline_columns", "iter_vectors", "overlay", "put", "rebind_triggers"]

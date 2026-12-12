@@ -32,6 +32,8 @@ from typing import Any
 
 import numpy as np
 
+from superlocalmemory.storage import fact_vectors as _fv
+
 logger = logging.getLogger(__name__)
 
 TIMEOUT_SECONDS = 300.0
@@ -47,8 +49,8 @@ def child_arrays(db_path: str, profile_id: str, dim: int) -> tuple[list[str], by
         conn.execute("PRAGMA query_only=ON")
         clause = visible_fact_clause_for_connection(conn)
         rows = conn.execute(
-            "SELECT fact_id, embedding FROM atomic_facts WHERE profile_id = ?"
-            f"{clause} ORDER BY fact_id", (profile_id,))
+            f"SELECT fact_id, {_fv.col_expr(conn, 'embedding')} AS embedding FROM atomic_facts "
+            f"WHERE profile_id = ?{clause} ORDER BY fact_id", (profile_id,))
         ids, matrix = partition_arrays(rows, dim)
     finally:
         conn.close()

@@ -81,3 +81,20 @@ def test_a_fact_stored_after_the_split_is_read_back_whole(store) -> None:
                              embedding=[9.0, 8.0, 7.0, 6.0]))
     got = db.get_fact("late", "default")
     assert got.embedding == [9.0, 8.0, 7.0, 6.0]
+
+
+def test_the_hopfield_projection_and_the_index_builder_see_the_same_vectors_after_the_split(store) -> None:
+    from superlocalmemory.retrieval import vector_index_build
+    from superlocalmemory.storage import embedding_projection
+
+    db, path = store
+    ids = ["f0", "f1", "f2"]
+    before_proj = embedding_projection.fetch_fact_embeddings_by_ids(db, ids, "default")
+    before_ids, before_matrix = vector_index_build.child_arrays(str(path), "default", 4)
+    assert len(before_proj) == 3 and len(before_ids) == 3
+    _split(path)
+    after_proj = embedding_projection.fetch_fact_embeddings_by_ids(db, ids, "default")
+    after_ids, after_matrix = vector_index_build.child_arrays(str(path), "default", 4)
+    assert [f for f, _ in after_proj] == [f for f, _ in before_proj]
+    assert all(list(a) == list(b) for (_, a), (_, b) in zip(after_proj, before_proj, strict=True))
+    assert after_ids == before_ids and after_matrix == before_matrix

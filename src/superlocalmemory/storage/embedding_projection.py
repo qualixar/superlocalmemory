@@ -40,6 +40,7 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.database import _scope_where
 from superlocalmemory.storage.embedding_codec import (
     decode_embedding,
@@ -122,7 +123,7 @@ def fetch_external_visible_embeddings(
         include_shared=include_shared,
     )
     rows = db.execute(
-        f"SELECT fact_id, embedding FROM atomic_facts WHERE {where} "
+        f"SELECT fact_id, {_fv.col_expr(db, 'embedding')} AS embedding FROM atomic_facts WHERE {where} "
         f"AND profile_id != ?{db.visible_fact_clause()} ORDER BY created_at DESC",
         (*params, profile_id),
     )
@@ -153,7 +154,7 @@ def fetch_fact_embeddings_by_ids(
     )
     placeholders = ",".join("?" for _ in fact_ids)
     rows = db.execute(
-        f"SELECT fact_id, embedding FROM atomic_facts "
+        f"SELECT fact_id, {_fv.col_expr(db, 'embedding')} AS embedding FROM atomic_facts "
         f"WHERE fact_id IN ({placeholders}) "
         f"AND {where}{db.visible_fact_clause()} "
         "ORDER BY created_at DESC",

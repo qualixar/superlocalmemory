@@ -223,3 +223,23 @@ def test_a_switch_on_a_split_store_is_refused_before_it_changes_anything() -> No
         fact_vectors.after_inline_swap(conn)
     assert _side(conn, "m")[0] == b"e"  # nothing was dropped
     del slots
+
+
+def test_col_expr_reads_side_first_then_inline_inside_a_caller_s_own_query() -> None:
+    conn = _db()
+    conn.execute("INSERT INTO atomic_facts (fact_id, embedding) VALUES ('a', ?)", (b"inline",))
+    conn.execute("INSERT INTO atomic_facts (fact_id) VALUES ('b')")
+    fact_vectors.put(conn, "b", "default", embedding=b"side-only")
+    fact_vectors.put(conn, "a", "default", embedding=b"side-wins")
+    expr = fact_vectors.col_expr(conn, "embedding")
+    got = dict(conn.execute(f"SELECT fact_id, {expr} AS embedding FROM atomic_facts ORDER BY fact_id"))
+    assert got == {"a": b"side-wins", "b": b"side-only"}
+    aliased = fact_vectors.col_expr(conn, "embedding", table="af")
+    assert conn.execute(f"SELECT count(*) FROM atomic_facts af WHERE {aliased} IS NOT NULL").fetchone()[0] == 2
+    with pytest.raises(ValueError):
+        fact_vectors.col_expr(conn, "content")
+
+
+def test_col_expr_on_a_store_without_the_side_table_is_the_plain_column() -> None:
+    conn = _db(apply=False)
+    assert fact_vectors.col_expr(conn, "embedding") == "atomic_facts.embedding"
