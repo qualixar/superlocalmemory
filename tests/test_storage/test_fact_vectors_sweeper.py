@@ -83,3 +83,31 @@ def test_the_budget_bounds_a_cycle_and_the_next_one_continues(db) -> None:
     assert _inline(db.db_path) == 10  # a zero budget moved nothing, and nothing broke
     _Scheduler(db)._vector_move_pass()
     assert _inline(db.db_path) == 0
+
+
+def test_the_tick_moves_a_new_save_within_a_minute_and_rearms_itself(monkeypatch) -> None:
+    """Without it a save keeps its vectors twice until the next maintenance cycle, hours later."""
+    from superlocalmemory.core.maintenance_scheduler import MaintenanceScheduler
+
+    scheduler = MaintenanceScheduler.__new__(MaintenanceScheduler)
+    calls: list = []
+    scheduler._running = True
+    monkeypatch.setattr(scheduler, "_vector_move_pass", lambda budget=None: calls.append(("moved", budget)))
+    monkeypatch.setattr(scheduler, "_schedule_vector_tick", lambda: calls.append(("armed",)))
+    scheduler._vector_tick()
+    assert calls == [("moved", MaintenanceScheduler._VECTOR_TICK_BUDGET_S), ("armed",)]
+    assert MaintenanceScheduler._VECTOR_TICK_S <= 60
+
+    scheduler._running = False
+    calls.clear()
+    scheduler._vector_tick()
+    assert calls == []
+
+
+def test_the_scheduler_arms_the_tick_on_start_and_cancels_it_on_stop() -> None:
+    import inspect
+
+    from superlocalmemory.core.maintenance_scheduler import MaintenanceScheduler
+
+    assert "self._schedule_vector_tick()" in inspect.getsource(MaintenanceScheduler.start)
+    assert "_vector_timer.cancel()" in inspect.getsource(MaintenanceScheduler.stop)

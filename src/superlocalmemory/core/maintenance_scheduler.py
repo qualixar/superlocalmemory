@@ -131,6 +131,7 @@ class MaintenanceScheduler:
             return
         self._running = True
         self._schedule_next()
+        self._schedule_vector_tick()
         # v3.8.5: one-shot activation-cache GC ~90s after boot so an upgrade
         # backlog (observed 83k expired rows) clears promptly instead of waiting
         # a full interval — delayed past boot warmup so it never competes for
@@ -490,6 +491,10 @@ class MaintenanceScheduler:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
+        _vector_timer = getattr(self, "_vector_timer", None)
+        if _vector_timer is not None:
+            _vector_timer.cancel()
+            self._vector_timer = None
         _gc_timer = getattr(self, "_initial_gc_timer", None)
         if _gc_timer is not None:
             _gc_timer.cancel()
@@ -587,7 +592,26 @@ class MaintenanceScheduler:
     _VECTOR_MOVE_BUDGET_S = 20.0
     _VECTOR_MOVE_CHUNK = 50
 
-    def _vector_move_pass(self) -> None:
+    #: A save writes its vectors into ``atomic_facts`` (mirrored to ``fact_vectors``), so it holds them twice
+    #: until the mover takes it. The maintenance cycle is hours apart; this tick is a minute apart and short.
+    _VECTOR_TICK_S = 60.0
+    _VECTOR_TICK_BUDGET_S = 2.0
+
+    def _schedule_vector_tick(self) -> None:
+        self._vector_timer = threading.Timer(self._VECTOR_TICK_S, self._vector_tick)
+        self._vector_timer.daemon = True
+        self._vector_timer.start()
+
+    def _vector_tick(self) -> None:
+        if not self._running:
+            return
+        try:
+            self._vector_move_pass(self._VECTOR_TICK_BUDGET_S)
+        finally:
+            if self._running:
+                self._schedule_vector_tick()
+
+    def _vector_move_pass(self, budget_s: float | None = None) -> None:
         """Move the vectors out of ``atomic_facts`` into ``fact_vectors``, a few chunks per cycle (WP-8).
 
         Idempotent: with nothing left to move it is one cheap query. Stands down when the person has
@@ -612,7 +636,7 @@ class MaintenanceScheduler:
                     self._record_step("vector move", True)
                     return
                 mv.ensure_guards(conn)
-            deadline = time.monotonic() + self._VECTOR_MOVE_BUDGET_S
+            deadline = time.monotonic() + (self._VECTOR_MOVE_BUDGET_S if budget_s is None else budget_s)
             cursor, moved = "", 0
             while time.monotonic() < deadline and self._running:
                 with self._db.raw_connection() as conn:
