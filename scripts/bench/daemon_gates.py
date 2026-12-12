@@ -136,7 +136,9 @@ def start_daemon(code: str, root: Path, home: Path, port: int, log: Path) -> sub
     else:  # the released package installed in the venv: no PYTHONPATH, and a cwd that shadows nothing
         env.pop("PYTHONPATH", None)
         cwd = root
-    cmd = [sys.executable, "-m", "superlocalmemory.server.unified_daemon", "--start", f"--port={port}"]
+    launcher = os.environ.get("SLM_GATE_LAUNCHER")  # e.g. slow_write_locks.py, to see what a slow save waited for
+    target = [str(Path(launcher).resolve())] if launcher else ["-m", "superlocalmemory.server.unified_daemon"]
+    cmd = [sys.executable, *target, "--start", f"--port={port}"]
     return subprocess.Popen(cmd, env=env, cwd=cwd, stdout=log.open("w"), stderr=subprocess.STDOUT,
                             start_new_session=True)
 

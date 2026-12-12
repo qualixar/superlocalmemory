@@ -159,13 +159,21 @@ def reconcile_profile_lifecycle(db: Any, profile_id: str) -> int:
             (profile_id,),
         ))
         changed = int(rows[0]["count"]) if rows else 0
+        # Only the rows that differ. A blanket UPDATE rewrote every fact with a
+        # retention row on every maintenance cycle (54,728 rows, 2.5 s with the
+        # write lock held on a real store) and, through the projection trigger,
+        # queued each of them as "changed".
         db.execute(
             "UPDATE atomic_facts SET lifecycle = ("
             "SELECT CASE WHEN fr.lifecycle_zone IN ('archive', 'forgotten') "
             "THEN 'archived' ELSE fr.lifecycle_zone END "
             "FROM fact_retention fr WHERE fr.fact_id = atomic_facts.fact_id) "
-            "WHERE profile_id = ? AND EXISTS ("
-            "SELECT 1 FROM fact_retention fr WHERE fr.fact_id = atomic_facts.fact_id)",
-            (profile_id,),
+            "WHERE +profile_id = ? AND fact_id IN ("
+            "SELECT af.fact_id FROM atomic_facts af "
+            "JOIN fact_retention fr ON fr.fact_id = af.fact_id "
+            "WHERE af.profile_id = ? AND af.lifecycle IS NOT "
+            "CASE WHEN fr.lifecycle_zone IN ('archive', 'forgotten') "
+            "THEN 'archived' ELSE fr.lifecycle_zone END)",
+            (profile_id, profile_id),
         )
     return changed
