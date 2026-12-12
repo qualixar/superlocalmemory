@@ -49,18 +49,35 @@ except ImportError:
     logger.info("psutil not available — health monitoring limited")
 
 
+def _exited_within(proc, seconds: float) -> bool:
+    """Whether ``proc`` is over, without collecting its exit status.
+
+    ``psutil.Process.wait`` on a child of ours reaps it, and the owner's ``Popen`` then
+    reports exit code 0: the background worker's supervisor counted every deliberate
+    memory release as a crash, five of which open its breaker for half an hour.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def stop_process(pid: int, grace_s: float = _STOP_GRACE_S) -> bool:
     """Ask a worker to exit, and kill it if it has not within ``grace_s``."""
     try:
         proc = psutil.Process(pid)
         proc.terminate()
-        try:
-            proc.wait(timeout=grace_s)
-        except psutil.TimeoutExpired:
+        if not _exited_within(proc, grace_s):
             proc.kill()
-            proc.wait(timeout=grace_s)
+            return _exited_within(proc, grace_s)
         return True
-    except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+    except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
         logger.warning("could not stop worker PID %d: access denied", pid)

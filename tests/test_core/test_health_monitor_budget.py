@@ -61,8 +61,11 @@ class _Terminable:
     def terminate(self):
         self._killed.append(self.pid)
 
-    def wait(self, timeout=None):  # a fake worker exits on terminate
-        return 0
+    def is_running(self):  # a fake worker exits on terminate
+        return self.pid not in self._killed
+
+    def status(self):
+        return "running"
 
 
 def _monitor(budget_mb):
