@@ -11,7 +11,8 @@ from __future__ import annotations
 
 import pytest
 
-from superlocalmemory.storage import fact_vectors, fact_vectors_move as mv
+from superlocalmemory.storage import fact_vectors
+from superlocalmemory.storage import fact_vectors_move as mv
 
 
 def _store(engine, text: str):
