@@ -102,6 +102,14 @@ TRIGGERS: dict[str, str] = {
 }
 
 
+#: Finds the facts still holding an inline vector without reading the table. The mover asks every minute, under
+#: the write lock; on 56,000 facts that was a full scan each time. Its WHERE is written exactly as the mover
+#: writes its own, which is what lets SQLite use it.
+INDEX_NAME = "idx_facts_inline_vectors"
+INDEX_SQL = (f"CREATE INDEX {INDEX_NAME} ON atomic_facts(fact_id) WHERE "
+             + " OR ".join(f"{c} IS NOT NULL" for c in LIVE_COLUMNS))
+
+
 def _has_table(conn: sqlite3.Connection, name: str) -> bool:
     return bool(conn.execute(
         "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone())
@@ -123,6 +131,10 @@ def create_triggers(conn: sqlite3.Connection, *, replace: bool = False) -> None:
                           (name,)).fetchone():
             continue
         conn.execute(sql)
+    if replace:
+        conn.execute(f"DROP INDEX IF EXISTS {INDEX_NAME}")
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='index' AND name=?", (INDEX_NAME,)).fetchone():
+        conn.execute(INDEX_SQL)
 
 
 def _schema(conn: sqlite3.Connection) -> None:

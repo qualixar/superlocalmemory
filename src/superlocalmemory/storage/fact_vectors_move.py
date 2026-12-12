@@ -109,8 +109,10 @@ def repair_mirror_triggers(conn: sqlite3.Connection) -> bool:
         return " ".join(sql.replace("IF NOT EXISTS ", "").split()).rstrip(";")
 
     stored = {str(r[0]): str(r[1]) for r in conn.execute(
-        "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_fact_vectors_%'")}
-    if all(squeeze(stored.get(name, "")) == squeeze(sql) for name, sql in m086.TRIGGERS.items()):
+        "SELECT name, sql FROM sqlite_master WHERE (type='trigger' AND name LIKE 'trg_fact_vectors_%') "
+        "OR name = ?", (m086.INDEX_NAME,))}
+    wanted = {**m086.TRIGGERS, m086.INDEX_NAME: m086.INDEX_SQL}
+    if all(squeeze(stored.get(name, "")) == squeeze(sql) for name, sql in wanted.items()):
         return False
     present = {str(r[1]) for r in conn.execute("PRAGMA table_info(atomic_facts)")}
     for column in m086.LIVE_COLUMNS:

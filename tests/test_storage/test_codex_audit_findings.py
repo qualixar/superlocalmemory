@@ -281,3 +281,22 @@ def test_status_answers_while_the_supervisor_waits_for_a_worker_to_die(path) -> 
     with sup._lock:
         sup._kill_and_crash(0.0, "HEARTBEAT: test") if path == "heartbeat" else sup._reap()
     assert free and all(free), "a status request would have hung behind the wait"
+
+
+# ---- M2 --------------------------------------------------------------------------------------------------
+def test_finding_the_waiting_vectors_does_not_read_the_whole_table(tmp_path: Path) -> None:
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    db = _split_store(tmp_path)
+    with db.raw_connection() as conn:
+        mv.run(conn)
+        seen: list[str] = []
+        conn.set_trace_callback(seen.append)
+        assert mv.is_complete(conn)
+        mv.move_chunk(conn)
+        conn.set_trace_callback(None)
+        lookups = [s for s in seen if "embedding IS NOT NULL" in s and s.lstrip().startswith("SELECT")]
+        assert len(lookups) == 2
+        for sql in lookups:
+            plan = [row[3] for row in conn.execute(f"EXPLAIN QUERY PLAN {sql}")]
+            assert any("idx_facts_inline_vectors" in step for step in plan), plan
