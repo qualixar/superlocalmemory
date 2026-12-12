@@ -134,7 +134,10 @@ def slim_tool_events(
     while True:
         with open_connection() as conn:
             done, last = _slim_chunk(conn, age, after, chunk_rows, protected)
-        if last is None:
+        # The last id must move forward. A real table always does; a cursor that
+        # answers the same chunk forever (a mock, a broken connection) would
+        # otherwise hold the maintenance cycle for good.
+        if last is None or last <= after:
             break
         changed += done
         after = last

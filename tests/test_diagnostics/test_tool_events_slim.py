@@ -314,6 +314,47 @@ class TestHowItRuns:
         assert [tuple(r) for r in _rows(many)] == [tuple(r) for r in _rows(one)]
         assert opened["n"] > 5
 
+    def test_a_chunk_that_never_advances_ends_the_run(self) -> None:
+        """A connection that answers every chunk query with the same id (a mock, a
+        broken cursor) must not loop forever: the last id has to move forward."""
+        import threading
+        from unittest.mock import MagicMock
+
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (1,)
+        conn.execute.return_value.fetchall.return_value = [(1, 1)]
+        conn.execute.return_value.__iter__.return_value = iter(())
+
+        @contextmanager
+        def opener():
+            yield conn
+
+        out: dict = {}
+
+        def run() -> None:
+            out["changed"] = slim_tool_events(opener, slim_days=30)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive(), "slim_tool_events never returned"
+        assert out["changed"] <= 1
+
+    def test_the_scheduler_with_a_spec_only_db_returns(self) -> None:
+        """The shape that hung ``test_run_calls_compile_core_blocks``: a
+        ``MagicMock(spec=DatabaseManager)`` whose every call answers truthy."""
+        import threading
+        from unittest.mock import MagicMock
+
+        from superlocalmemory.storage.database import DatabaseManager
+        from superlocalmemory.storage.tool_events_slim import slim_tool_events_for_db
+
+        db = MagicMock(spec=DatabaseManager)
+        worker = threading.Thread(target=slim_tool_events_for_db, args=(db,), daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive(), "slim_tool_events_for_db never returned"
+
     def test_a_missing_table_is_a_no_op(self, tmp_path) -> None:
         path = tmp_path / "empty.db"
         sqlite3.connect(path).close()
