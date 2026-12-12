@@ -461,6 +461,18 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     )
     db_vacuum_p.add_argument("--yes", action="store_true", help="Confirm without asking")
     db_vacuum_p.add_argument("--json", action="store_true", help="Output JSON")
+    db_prune_lin_p = db_sub.add_parser(
+        "prune-lineage",
+        help="Remove provenance rows that are worked out on demand (kept in full at diagnostics.level=full)",
+    )
+    db_prune_lin_p.add_argument("--dry-run", action="store_true", help="Count only, change nothing")
+    db_prune_lin_p.add_argument("--yes", action="store_true", help="Confirm without asking")
+    db_prune_lin_p.add_argument("--json", action="store_true", help="Output JSON")
+    db_backfill_lin_p = db_sub.add_parser(
+        "backfill-lineage",
+        help="Write back the provenance rows prune-lineage removed (run before going back a version)",
+    )
+    db_backfill_lin_p.add_argument("--json", action="store_true", help="Output JSON")
     db_restore_vec_p = db_sub.add_parser(
         "restore-inline-vectors",
         help="Put every memory's vectors back where the previous SLM version reads them "

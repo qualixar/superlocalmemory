@@ -629,6 +629,31 @@ class MaintenanceScheduler:
         except Exception as exc:  # noqa: BLE001
             self._record_step("vector move", False, str(exc))
 
+    #: Seconds one cycle spends removing redundant lineage from a store written at ``full``.
+    _LINEAGE_CLEANUP_BUDGET_S = 10.0
+
+    def _lineage_cleanup_pass(self) -> None:
+        """Remove lineage rows that are derived on demand, a slice per cycle (plan 4.2.37, 2.4).
+
+        Only at ``diagnostics.level = standard``, only rows derivation reproduces exactly, never fact rows. One
+        pass over the table per daemon life: nothing new of this kind is written at ``standard``.
+        ``SLM_LINEAGE_CLEANUP=0`` turns it off.
+        """
+        try:
+            from superlocalmemory.core import lineage_cleanup
+
+            if not lineage_cleanup.enabled() or getattr(self, "_lineage_cleaned", False):
+                return
+            if not hasattr(self, "_lineage_cursor"):
+                self._lineage_cursor: dict[str, str] = {}
+            report = lineage_cleanup.cleanup(
+                self._db, budget_s=self._LINEAGE_CLEANUP_BUDGET_S,
+                after=self._lineage_cursor, should_stop=lambda: not self._running)
+            self._lineage_cleaned = report.done and not report.skipped_reason
+            self._record_step("lineage cleanup", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("lineage cleanup", False, str(exc))
+
     #: Free pages handed back to the disk per maintenance cycle once a store has had its one-time rewrite.
     _INCREMENTAL_VACUUM_PAGES = 512
 
@@ -933,6 +958,7 @@ class MaintenanceScheduler:
 
         self._diagnostics_retention_pass()
         self._vector_move_pass()
+        self._lineage_cleanup_pass()
         self._incremental_vacuum_pass()
 
         # V3.4.10: Check if auto-backup is due

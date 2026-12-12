@@ -103,4 +103,54 @@ def cmd_db_vacuum(args: Namespace) -> int:
     return 0
 
 
-__all__ = ["cmd_db_size", "cmd_db_vacuum"]
+def _lineage_db(memory_db: Path):
+    from superlocalmemory.storage.database import DatabaseManager
+
+    return DatabaseManager(memory_db)
+
+
+def cmd_db_prune_lineage(args: Namespace) -> int:
+    """Remove the provenance rows that are derived on demand at ``diagnostics.level = standard``."""
+    from superlocalmemory.core import lineage_cleanup
+
+    _root, memory_db, _learning_db = _paths(args)
+    if not memory_db.exists():
+        print("No memory store here.", file=sys.stderr)
+        return 1
+    dry_run = bool(getattr(args, "dry_run", False))
+    if not dry_run and not _confirmed(args, "PRUNE"):
+        return 2
+    report = lineage_cleanup.cleanup(_lineage_db(memory_db), dry_run=dry_run)
+    out = {"redundant": report.redundant, "kept": report.kept, "deleted": report.deleted,
+           "skipped": report.skipped_reason, "dry_run": dry_run}
+    if getattr(args, "json", False):
+        print(json.dumps(out))
+    elif report.skipped_reason:
+        print(f"Nothing was changed: {report.skipped_reason}.")
+    else:
+        verb = "can be removed" if dry_run else "removed"
+        print(f"{report.total_redundant:,} rows {verb} (they are worked out on demand); "
+              f"{sum(report.kept.values()):,} kept because they cannot be worked out again.")
+        if not dry_run:
+            print("Space is returned by `slm db vacuum`. Before going back to an older version, "
+                  "run `slm db backfill-lineage`.")
+    return 0
+
+
+def cmd_db_backfill_lineage(args: Namespace) -> int:
+    """Store the rows ``standard`` leaves out (for ``full``, or before going back to an older version)."""
+    from superlocalmemory.core.derivation_lineage import backfill_derived_lineage
+
+    _root, memory_db, _learning_db = _paths(args)
+    if not memory_db.exists():
+        print("No memory store here.", file=sys.stderr)
+        return 1
+    written = backfill_derived_lineage(_lineage_db(memory_db))
+    if getattr(args, "json", False):
+        print(json.dumps({"written": written}))
+    else:
+        print(f"{sum(written.values()):,} rows written.")
+    return 0
+
+
+__all__ = ["cmd_db_backfill_lineage", "cmd_db_prune_lineage", "cmd_db_size", "cmd_db_vacuum"]

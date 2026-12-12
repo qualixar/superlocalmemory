@@ -134,9 +134,11 @@ def _cmd_db_dispatch(args: Namespace) -> None:
             sys.exit(rc)
         return
     if sub in ("restore-points", "restore", "prepare-downgrade", "restore-inline-vectors", "fidelity",
-               "integrity", "repair", "repair-entities", "size", "vacuum"):
+               "integrity", "repair", "repair-entities", "size", "vacuum", "prune-lineage", "backfill-lineage"):
         from superlocalmemory.cli import compaction_cmd, fidelity_cmd, integrity_cmd, upgrade_cmd
         handler = {"size": compaction_cmd.cmd_db_size, "vacuum": compaction_cmd.cmd_db_vacuum,
+                   "prune-lineage": compaction_cmd.cmd_db_prune_lineage,
+                   "backfill-lineage": compaction_cmd.cmd_db_backfill_lineage,
                    "restore-points": upgrade_cmd.cmd_db_restore_points,
                    "restore": upgrade_cmd.cmd_db_restore, "fidelity": fidelity_cmd.cmd_db_fidelity,
                    "integrity": integrity_cmd.cmd_db_integrity, "repair": integrity_cmd.cmd_db_repair,

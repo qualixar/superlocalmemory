@@ -149,6 +149,42 @@ def _fact_contents(db: Any, profile_id: str, fact_ids: tuple[str, ...]) -> dict[
     return contents
 
 
+def _from_facts(base: dict[str, Any], object_type: str, object_id: str,
+                source_ids: tuple[str, ...]) -> dict[str, Any] | None:
+    """The record of an object built from facts; ``None`` when none of them are this operation's."""
+    if not source_ids:
+        return None
+    return dict(base, object_type=object_type, object_id=object_id,
+                source_status="derived_from_facts", source_fact_ids=source_ids,
+                unresolved_reason="direct_span_not_applicable")
+
+
+def summary_record(base: dict[str, Any], object_type: str, object_id: str, fact_ids_json: Any,
+                   operation_fact_ids: frozenset[str]) -> dict[str, Any] | None:
+    """An entity summary or a scene that mentions some of the operation's facts."""
+    return _from_facts(base, object_type, object_id, tuple(
+        fid for fid in _fact_ids(fact_ids_json) if fid in operation_fact_ids))
+
+
+def edge_record(base: dict[str, Any], edge_id: str, ends: tuple[str, str],
+                operation_fact_ids: frozenset[str]) -> dict[str, Any] | None:
+    """A graph edge touching one or both of the operation's facts."""
+    return _from_facts(base, "graph_edge", edge_id,
+                       tuple(value for value in ends if value in operation_fact_ids))
+
+
+def lexical_record(base: dict[str, Any], fact_id: str,
+                   fact_lineage: dict[str, Any]) -> dict[str, Any]:
+    """The lexical (BM25) row of a fact: it says what the fact's own lineage says."""
+    return dict(
+        base, object_type="index_bm25", object_id=fact_id,
+        source_status=str(fact_lineage.get("source_status", "unresolved")),
+        source_start=fact_lineage.get("source_start"), source_end=fact_lineage.get("source_end"),
+        source_text_sha256=str(fact_lineage.get("source_text_sha256", "")),
+        source_fact_ids=(fact_id,),
+        unresolved_reason=str(fact_lineage.get("unresolved_reason", "source_fact_lineage_missing")))
+
+
 def _derived_rows(
     db: Any, *, table: str, id_column: str, object_type: str, profile_id: str,
     operation_id: str, derivation_version: str, operation_fact_ids: frozenset[str],
@@ -169,16 +205,11 @@ def _derived_rows(
             f"WHERE profile_id=? AND ({mentions})", (profile_id, *chunk),
         ):
             found[str(row[id_column])] = row["fact_ids_json"]
-    out = []
-    for object_id, fact_ids_json in found.items():
-        source_ids = tuple(fid for fid in _fact_ids(fact_ids_json) if fid in operation_fact_ids)
-        if source_ids:
-            out.append(dict(
-                profile_id=profile_id, object_type=object_type, object_id=object_id,
-                operation_id=operation_id, derivation_version=derivation_version,
-                source_status="derived_from_facts", source_fact_ids=source_ids,
-                unresolved_reason="direct_span_not_applicable"))
-    return out
+    base = dict(profile_id=profile_id, operation_id=operation_id,
+                derivation_version=derivation_version)
+    records = (summary_record(base, object_type, object_id, fact_ids_json, operation_fact_ids)
+               for object_id, fact_ids_json in found.items())
+    return [record for record in records if record is not None]
 
 
 def _edge_rows(db: Any, *, profile_id: str, operation_id: str, derivation_version: str,
@@ -195,16 +226,10 @@ def _edge_rows(db: Any, *, profile_id: str, operation_id: str, derivation_versio
                 f"WHERE profile_id=? AND {column} IN ({marks})", (profile_id, *chunk),
             ):
                 edges[str(row["edge_id"])] = (str(row["source_id"]), str(row["target_id"]))
-    out = []
-    for edge_id, ends in edges.items():
-        source_ids = tuple(value for value in ends if value in operation_fact_ids)
-        if source_ids:
-            out.append(dict(
-                profile_id=profile_id, object_type="graph_edge", object_id=edge_id,
-                operation_id=operation_id, derivation_version=derivation_version,
-                source_status="derived_from_facts", source_fact_ids=source_ids,
-                unresolved_reason="direct_span_not_applicable"))
-    return out
+    base = dict(profile_id=profile_id, operation_id=operation_id,
+                derivation_version=derivation_version)
+    records = (edge_record(base, edge_id, ends, operation_fact_ids) for edge_id, ends in edges.items())
+    return [record for record in records if record is not None]
 
 
 def _indexed_ids(db: Any, profile_id: str, fact_ids: frozenset[str]) -> set[str]:
@@ -275,15 +300,7 @@ def _secondary_records(db: Any, base: dict[str, Any], operation_fact_ids: frozen
                           derivation_version=base["derivation_version"],
                           operation_fact_ids=operation_fact_ids)
     for fact_id in sorted(_indexed_ids(db, base["profile_id"], operation_fact_ids)):
-        lineage = by_fact.get(fact_id, {})
-        records.append(dict(
-            base, object_type="index_bm25", object_id=fact_id,
-            source_status=str(lineage.get("source_status", "unresolved")),
-            source_start=lineage.get("source_start"), source_end=lineage.get("source_end"),
-            source_text_sha256=str(lineage.get("source_text_sha256", "")),
-            source_fact_ids=(fact_id,),
-            unresolved_reason=str(lineage.get("unresolved_reason",
-                                              "source_fact_lineage_missing"))))
+        records.append(lexical_record(base, fact_id, by_fact.get(fact_id, {})))
     return records
 
 
