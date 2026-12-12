@@ -59,6 +59,7 @@ def reranker():
     instance._request_count = 0
     instance._swap_lock = threading.Lock()
     instance._idle_timer = None
+    instance._model_name, instance._backend = "m", "onnx"
     instance._stop_process = lambda proc, timeout=3.0: None
     instance.spawned = []
     instance.warmups = []
@@ -126,3 +127,47 @@ def test_pressure_itself_still_blocks_the_rearm(reranker, monkeypatch) -> None:
     module = reranker._module
     monkeypatch.setattr(module, "_memory_pressed", lambda: True)
     assert reranker._warmup_gate_open() is False
+
+
+def test_the_calm_period_counts_from_the_last_pressure_seen_not_from_the_release(reranker, monkeypatch) -> None:
+    """Opus review F2-1: pressure that outlasts the calm window must not re-arm the moment it dips."""
+    module = reranker._module
+    clock = {"now": 1000.0}
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock["now"])
+    pressed = {"on": True}
+    monkeypatch.setattr(module, "_memory_pressed", lambda: pressed["on"])
+    reranker._model_loaded = False
+    module.note_pressure_release()
+    clock["now"] += 90                      # still pressed 90 s later (longer than the 60 s window)
+    assert reranker._warmup_gate_open() is False
+    pressed["on"] = False
+    clock["now"] += 1
+    assert reranker._warmup_gate_open() is False, "re-armed the moment pressure dipped"
+    clock["now"] += module._REARM_CALM_SECONDS + 1
+    assert reranker._warmup_gate_open() is True
+
+
+def test_concurrent_recalls_start_exactly_one_background_warmup(reranker, monkeypatch) -> None:
+    """Opus review F2-2: single-flight was claimed but not tested."""
+    module = reranker._module
+    monkeypatch.setattr(module, "_memory_pressed", lambda: False)
+    monkeypatch.setattr(module, "_is_reranker_worker_alive", lambda: True)
+    reranker._model_loaded = False
+    release, entered = threading.Event(), []
+
+    def ensure_blocking():
+        entered.append(1)
+        release.wait(5)
+
+    reranker._ensure_worker = ensure_blocking
+    reranker._start_background_warmup = module.CrossEncoderReranker._start_background_warmup.__get__(reranker)
+    results: list[bool] = []
+    threads = [threading.Thread(target=lambda: results.append(reranker._start_background_warmup())) for _ in range(3)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(5)
+    time.sleep(0.2)
+    release.set()
+    assert sorted(results) == [False, False, True]
+    assert entered == [1]

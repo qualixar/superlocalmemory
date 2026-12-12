@@ -75,6 +75,26 @@ def parse_dump(text: str) -> list[tuple[str, str, str]]:
     return threads
 
 
+def handler_is_armed(pid: int) -> bool:
+    """True only if the daemon logged that it armed the dump handler for THIS pid.
+
+    SIGUSR1 kills a process that has no handler, so the sampler never signals on a guess.
+    """
+    needle = f"thread dump armed: kill -USR1 {pid}"
+    for name in ("daemon-error.log", "daemon-error.log.1"):
+        path = ROOT / "logs" / name
+        try:
+            with path.open("rb") as handle:
+                handle.seek(0, os.SEEK_END)
+                size = handle.tell()
+                handle.seek(max(0, size - 4_000_000))
+                if needle in handle.read().decode("utf-8", "replace"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def sample(pid: int) -> list[tuple[str, str, str]]:
     before = DUMP.stat().st_size if DUMP.exists() else 0
     os.kill(pid, signal.SIGUSR1)
@@ -99,6 +119,10 @@ def main() -> int:
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
     pid = args.pid or int((ROOT / "daemon.pid").read_text().split()[0])
+    if not handler_is_armed(pid):
+        print(f"refusing: no proof that daemon {pid} armed its SIGUSR1 handler (SIGUSR1's default action "
+              "terminates a process). Start the daemon with a version that logs 'thread dump armed'.")
+        return 2
     active: Counter = Counter()
     total_threads = busy_threads = 0
     previous: dict[str, str] = {}

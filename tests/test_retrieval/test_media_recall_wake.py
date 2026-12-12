@@ -167,3 +167,82 @@ def test_a_query_without_keep_alive_does_not_push_the_idle_deadline_later(monkey
     clock["now"] += 100
     client._after_request(remaining=client._idle_remaining())  # a text query 100 s later: 20 s left, not 120
     assert armed == [120.0, pytest.approx(20.0)]
+
+
+def _bare_client(wc, monkeypatch, armed):
+    import threading
+
+    class FakeTimer:
+        def __init__(self, interval, fn):
+            armed.append(interval)
+            self.daemon = False
+
+        def start(self):
+            pass
+
+        def cancel(self):
+            pass
+
+    monkeypatch.setattr(threading, "Timer", FakeTimer)
+    client = wc.MediaWorkerClient.__new__(wc.MediaWorkerClient)
+    client.idle_s, client.rss_limit_mb, client._timer, client._idle_deadline = 120.0, 0, None, None
+    client._lock = threading.Lock()
+    monkeypatch.setattr(wc.MediaWorkerClient, "pid", property(lambda self: 4242))
+    return client
+
+
+def test_a_text_query_at_the_idle_deadline_never_leaves_the_worker_without_a_timer(monkeypatch) -> None:
+    """Opus review F3-1: remaining ~0 armed Timer(0) while the request still held the lock; the timer
+    thread found the lock busy and returned, and nothing re-armed it: a 3.4 GB worker lived forever."""
+    from superlocalmemory.runtimes import worker_client as wc
+
+    armed: list[float] = []
+    client = _bare_client(wc, monkeypatch, armed)
+    client._after_request(remaining=0.0)
+    assert armed and armed[-1] >= wc._MIN_REARM_S
+
+
+def test_an_expiry_that_finds_the_worker_busy_rearms_instead_of_giving_up(monkeypatch) -> None:
+    from superlocalmemory.runtimes import worker_client as wc
+
+    armed: list[float] = []
+    client = _bare_client(wc, monkeypatch, armed)
+    stopped: list[bool] = []
+    client._stop_locked = lambda graceful: stopped.append(graceful)
+    client._lock.acquire()  # a request is running
+    client._idle_expired()
+    client._lock.release()
+    assert stopped == [] and armed == [wc._MIN_REARM_S]
+
+
+def test_an_expiry_does_not_stop_a_worker_whose_deadline_was_extended(monkeypatch) -> None:
+    from superlocalmemory.runtimes import worker_client as wc
+
+    armed: list[float] = []
+    client = _bare_client(wc, monkeypatch, armed)
+    stopped: list[bool] = []
+    client._stop_locked = lambda graceful: stopped.append(graceful)
+    client._idle_deadline = wc.time.monotonic() + 30.0  # a picture question extended it meanwhile
+    client._idle_expired()
+    assert stopped == [] and armed and armed[-1] > 1.0
+
+
+def test_a_failed_warm_up_does_not_leave_a_half_loaded_worker_running(monkeypatch) -> None:
+    """Opus review F3-2: a load that raises after the spawn used to leave the process with no timer."""
+    import threading
+
+    from superlocalmemory.runtimes import worker_client as wc
+
+    client = wc.MediaWorkerClient.__new__(wc.MediaWorkerClient)
+    client._lock, client._warming, client._halted = threading.Lock(), threading.Event(), False
+    client._proc = None
+    killed = threading.Event()
+
+    def boom():
+        raise RuntimeError("model load timed out")
+
+    client._start_locked = boom
+    client._kill = killed.set
+    monkeypatch.setattr(wc.MediaWorkerClient, "is_warm", lambda self: False)
+    client.warm_up()
+    assert killed.wait(5), "the failed warm-up did not stop the worker"

@@ -25,6 +25,7 @@ var CHANNEL_STATUS_STYLE = {
     no_embedding:   {cls: 'bg-danger',    label: 'no embedding'},
     warming:        {cls: 'bg-warning',   label: 'warming'},
     needs_service:  {cls: 'bg-danger',    label: 'needs service'},
+    idle:           {cls: 'bg-secondary', label: 'asleep'},
 };
 
 var CHANNEL_FAULTS = ['error', 'timeout', 'no_embedding', 'warming', 'needs_service'];

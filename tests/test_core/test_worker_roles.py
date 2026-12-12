@@ -140,19 +140,28 @@ def test_the_picture_worker_environment_sets_its_role() -> None:
     assert client._worker_env().get(roles.ROLE_ENV) == roles.PICTURE
 
 
-def test_every_model_worker_spawn_site_names_its_role() -> None:
-    """A new spawn site that forgets the marker would silently fall back to guessing from argv."""
+def test_every_model_worker_spawn_site_names_the_right_role() -> None:
+    """Opus review F1-1: the guard must read the CODE. Each file that starts a model worker must call
+    ``with_role(env, worker_roles.<ITS role>)``, and no unlisted file may start one."""
     import pathlib
     import re
 
     src = pathlib.Path(__import__("superlocalmemory").__file__).parent
-    pattern = re.compile(
-        r"superlocalmemory\.core\.(embedding|reranker|recall)_worker|multimodal_worker\.py|WORKER_PATH")
-    sites = {"core/worker_pool.py", "core/embeddings.py", "retrieval/reranker.py", "runtimes/worker_client.py"}
-    for rel in sites:
-        text = (src / rel).read_text()
-        assert pattern.search(text), rel
-        assert "worker_roles" in text, f"{rel} spawns a model worker without a role marker"
+    expected = {
+        "core/embeddings.py": "EMBEDDER", "core/worker_pool.py": "RECALL",
+        "retrieval/reranker.py": "RERANKER", "runtimes/worker_client.py": "PICTURE",
+    }
+    starts_a_worker = re.compile(r"core\.(embedding|reranker|recall)_worker|multimodal_worker|WORKER_PATH")
+    for path in src.rglob("*.py"):
+        rel = path.relative_to(src).as_posix()
+        text = path.read_text(encoding="utf-8")
+        if "Popen(" in text and starts_a_worker.search(text) and rel not in expected:
+            if "subprocess.Popen" in text and re.search(r"-m[\"',\s]+superlocalmemory\.core\.\w+_worker", text):
+                raise AssertionError(f"{rel} starts a model worker but is not in the role table")
+    for rel, role in expected.items():
+        text = (src / rel).read_text(encoding="utf-8")
+        assert re.search(rf"with_role\([^)]*worker_roles\.{role}\)", text), \
+            f"{rel} must start its worker with role {role}"
 
 
 def test_a_pressure_release_tells_the_reranker_to_hold_its_rearm(stopped, monkeypatch) -> None:

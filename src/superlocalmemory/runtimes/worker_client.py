@@ -35,6 +35,9 @@ WORKER_PATH = Path(__file__).resolve().parent / "multimodal_worker.py"
 #: gigabytes: release it two minutes after the last request (routing only; a cold
 #: load costs seconds, a held model can hang a laptop). ``SLM_MEDIA_WORKER_IDLE_S``.
 DEFAULT_IDLE_S = 120.0
+#: A timer is never armed for less than this: a zero or near-zero timer fires while the request that armed
+#: it still holds the lock, finds the worker busy, and nothing re-arms it (a 3.4 GB worker with no timer).
+_MIN_REARM_S = 1.0
 DEFAULT_RSS_LIMIT_MB = media_models.DEFAULT_RSS_LIMIT_MB
 MAX_TEXTS, MAX_PATHS = 64, 16
 _QUIT_WAIT_S = 2.0
@@ -337,11 +340,8 @@ class MediaWorkerClient(MediaEmbedderPort):
             logger.warning("image worker is over its memory limit (%d MB); stopping it", self.rss_limit_mb)
             self._kill()
             return
-        wait = self.idle_s if remaining is None else min(self.idle_s, remaining)
-        self._idle_deadline = time.monotonic() + wait
-        self._timer = threading.Timer(wait, self._idle_expired)
-        self._timer.daemon = True
-        self._timer.start()
+        wait = self.idle_s if remaining is None else min(self.idle_s, max(_MIN_REARM_S, remaining))
+        self._arm_timer(wait)
 
     @staticmethod
     def _rss_mb(pid: int) -> float:
@@ -353,10 +353,22 @@ class MediaWorkerClient(MediaEmbedderPort):
         if timer is not None:
             timer.cancel()
 
+    def _arm_timer(self, wait: float) -> None:
+        self._idle_deadline = time.monotonic() + wait
+        self._timer = threading.Timer(wait, self._idle_expired)
+        self._timer.daemon = True
+        self._timer.start()
+
     def _idle_expired(self) -> None:
         if not self._lock.acquire(blocking=False):
-            return  # busy: the finishing request sets a new timer
+            self._arm_timer(_MIN_REARM_S)  # busy: look again shortly; never leave a worker without a timer
+            return
         try:
+            deadline = getattr(self, "_idle_deadline", None)
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left > 0.05:
+                self._arm_timer(left)  # a picture question extended the deadline since this timer was armed
+                return
             self._stop_locked(graceful=True)
         finally:
             self._lock.release()
@@ -399,6 +411,8 @@ class MediaWorkerClient(MediaEmbedderPort):
                     self._after_request()
             except Exception as exc:  # noqa: BLE001 - warming is best effort
                 logger.info("image worker warm-up failed: %s", exc)
+                with self._lock:  # a half-loaded worker has no timer: never leave it running (review F3-2)
+                    self._kill()
             finally:
                 self._warming.clear()
 

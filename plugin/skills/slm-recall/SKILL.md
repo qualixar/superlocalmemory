@@ -148,6 +148,7 @@ each channel counts; `channel_status` says whether it ran at all.
 | `timeout` | it exceeded its guard — **results missing** |
 | `no_embedding` | the query could not be embedded, so it could not run |
 | `warming` | the embedding model, or the entity graph, was still loading right after a start — **results missing**, and the same question a little later usually works |
+| `idle` | the picture channel did not run because its model is asleep and the question is not about pictures. Normal, not a fault: ask about a picture and it wakes (`warming`), and a picture is still found by its own words, text and caption |
 | `disabled` | switched off by configuration |
 | `not_configured` | the backing service is not set up |
 

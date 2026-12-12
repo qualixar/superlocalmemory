@@ -259,6 +259,7 @@ class CrossEncoderReranker:
         if getattr(self, "_warmup_stopped", False):
             return False
         if _memory_pressed():
+            note_pressure_release()  # the calm period counts from the LAST time pressure was seen
             return False
         released = _last_pressure_release
         if released is not None and time.monotonic() - released < _REARM_CALM_SECONDS:
