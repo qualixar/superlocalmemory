@@ -24,6 +24,7 @@ from superlocalmemory.core.evidence_bundle import (
 )
 from superlocalmemory.portability import rollback_derived
 from tests.test_diagnostics._lineage_store import (
+    VERSION,
     capture_all,
     kinds,
     lineage_rows,
@@ -87,8 +88,9 @@ class TestDerivedAtExport:
                  r["source_text_sha256"], r["source_fact_ids_json"], r["unresolved_reason"])
                 for r in rows}
 
-    def test_the_export_of_a_standard_store_equals_the_export_of_a_full_one(
+    def test_same_time_snapshot_the_standard_export_equals_the_full_export(
             self, tmp_path, level) -> None:
+        """Only when the whole graph exists before either capture (see ``TestOverTime``)."""
         std = _store(tmp_path, level, "std", "standard")
         std_manifest, std_rows = self._export(std, tmp_path, "b-std")
         full = _store(tmp_path, level, "full", "full")
@@ -120,6 +122,134 @@ class TestDerivedAtExport:
         target = open_store(tmp_path / "target.db")
         import_evidence_bundle(target, tmp_path / "bundle", target_profile_id="default")
         assert kinds(target) == FACT_ONLY
+
+
+class TestMergeAtStandard:
+    """``merge_evidence_bundle`` follows the same facts-only rule as ``import_evidence_bundle``."""
+
+    def _bundle(self, tmp_path: Path, level) -> Path:
+        source = _store(tmp_path, level, "src", "full")
+        export_evidence_bundle(source, "default", tmp_path / "bundle")
+        return tmp_path / "bundle"
+
+    def test_merging_into_a_standard_store_keeps_fact_lineage_only(self, tmp_path, level) -> None:
+        from superlocalmemory.core.evidence_merge import merge_evidence_bundle
+
+        bundle = self._bundle(tmp_path, level)
+        level("standard")
+        target = open_store(tmp_path / "target.db")
+        merge_evidence_bundle(target, bundle, target_profile_id="default",
+                              execute=True, rollback_dir=tmp_path / "rollback")
+        assert kinds(target) == FACT_ONLY
+        assert len(lineage_rows(target)) == 3
+
+    def test_the_preview_counts_what_the_merge_stores(self, tmp_path, level) -> None:
+        from superlocalmemory.core.evidence_merge import merge_evidence_bundle
+
+        bundle = self._bundle(tmp_path, level)
+        level("standard")
+        target = open_store(tmp_path / "target.db")
+        preview = merge_evidence_bundle(target, bundle, target_profile_id="default")
+        real = merge_evidence_bundle(target, bundle, target_profile_id="default",
+                                     execute=True, rollback_dir=tmp_path / "rollback")
+        assert preview.added["derivation_lineage"] == real.added["derivation_lineage"] == 3
+
+    def test_merging_into_a_full_store_keeps_every_kind(self, tmp_path, level) -> None:
+        from superlocalmemory.core.evidence_merge import merge_evidence_bundle
+
+        bundle = self._bundle(tmp_path, level)
+        target = open_store(tmp_path / "target.db")  # still at full
+        merge_evidence_bundle(target, bundle, target_profile_id="default",
+                              execute=True, rollback_dir=tmp_path / "rollback")
+        assert kinds(target) == EVERY_KIND
+
+
+class TestOverTime:
+    """The honest claim about derived lineage: at export it is the objects that touch the
+    operation's facts *now*. That is a superset of what ``full`` stored at save time, minus
+    objects that have since been pruned (and ``lineage_retention`` drops those orphans)."""
+
+    @staticmethod
+    def _fact(db, fact_id: str, memory_id: str, content: str) -> None:
+        db.execute("INSERT INTO atomic_facts (fact_id,memory_id,profile_id,content,fact_type) "
+                   "VALUES (?,?,'default',?,'semantic')", (fact_id, memory_id, content))
+        db.execute("INSERT INTO bm25_tokens (fact_id,profile_id,tokens) "
+                   "VALUES (?, 'default', '[\"x\"]')", (fact_id,))
+
+    @staticmethod
+    def _operation(db, operation_id: str, raw: str, facts: tuple[str, ...]) -> None:
+        ids = json.dumps(list(facts))
+        db.execute(
+            "INSERT INTO ingestion_operations (operation_id,profile_id,source_type,"
+            "idempotency_key,source_hash,raw_content,state,queryable_fact_ids_json,"
+            "final_fact_ids_json,derivation_version) VALUES (?, 'default','cli',?,'sha',?,"
+            "'complete',?,?,?)", (operation_id, "k" + operation_id, raw, ids, ids, VERSION))
+
+    @staticmethod
+    def _edge(db, edge_id: str, source: str, target: str) -> None:
+        db.execute("INSERT INTO graph_edges (edge_id,profile_id,source_id,target_id,edge_type,"
+                   "weight) VALUES (?, 'default', ?, ?, 'entity', 1.0)",
+                   (edge_id, source, target))
+
+    @staticmethod
+    def _capture(db, operation_id: str, raw: str, facts: tuple[str, ...]) -> None:
+        lineage.capture_operation_lineage(
+            db, operation_id=operation_id, profile_id="default", raw_content=raw,
+            fact_ids=facts, derivation_version=VERSION)
+
+    @staticmethod
+    def _key(row) -> tuple:
+        return (row["object_type"], row["object_id"], row["operation_id"],
+                row["source_fact_ids_json"])
+
+    def _history(self, tmp_path: Path, level):
+        """Save A; save B whose edge links B's fact to A's fact; a later enrichment edge
+        on A's fact; then pruning of A's first edge. Stored at ``full``, as it happened."""
+        level("full")
+        db = open_store(tmp_path / "time.db")
+        raw_a, raw_b = "Alpha uses SQLite", "Gamma ships on Friday"
+        for memory_id, raw in (("m1", raw_a), ("m2", raw_b)):
+            db.execute("INSERT INTO memories (memory_id,profile_id,content) "
+                       "VALUES (?, 'default', ?)", (memory_id, raw))
+        self._fact(db, "f1", "m1", raw_a)
+        self._operation(db, "opA", raw_a, ("f1",))
+        db.execute("INSERT INTO canonical_entities (entity_id,profile_id,canonical_name,"
+                   "entity_type) VALUES ('e1','default','Alpha','person')")
+        self._edge(db, "edge1", "f1", "e1")
+        self._capture(db, "opA", raw_a, ("f1",))
+        self._fact(db, "f3", "m2", raw_b)
+        self._operation(db, "opB", raw_b, ("f3",))
+        self._edge(db, "edge2", "f1", "f3")
+        self._capture(db, "opB", raw_b, ("f3",))
+        self._edge(db, "edge9", "f1", "e1")
+        db.execute("DELETE FROM graph_edges WHERE edge_id='edge1'")
+        return db
+
+    def test_derived_covers_everything_stored_that_still_exists_and_adds_later_objects(
+            self, tmp_path, level) -> None:
+        db = self._history(tmp_path, level)
+        stored = {self._key(r) for r in db.execute(
+            "SELECT * FROM derivation_lineage WHERE object_type != 'fact'")}
+        derived = {self._key(r) for r in lineage.derive_lineage_rows(db, "default")}
+        live_edges = {r["edge_id"] for r in db.execute("SELECT edge_id FROM graph_edges")}
+        orphans = {k for k in stored if k[0] == "graph_edge" and k[1] not in live_edges}
+        assert orphans == {("graph_edge", "edge1", "opA", '["f1"]')}  # pruned since the save
+        assert stored - orphans <= derived
+        later = derived - stored
+        assert ("graph_edge", "edge9", "opA", '["f1"]') in later  # added after the save
+        assert ("graph_edge", "edge2", "opA", '["f1"]') in later  # B's edge touches A's fact
+        assert later, "a time-ordered store is NOT equal to its derived lineage"
+
+    def test_the_standard_export_of_that_history_is_the_superset(self, tmp_path, level) -> None:
+        db = self._history(tmp_path, level)
+        stored = {self._key(r) for r in db.execute(
+            "SELECT * FROM derivation_lineage WHERE object_type != 'fact'")}
+        level("standard")
+        export_evidence_bundle(db, "default", tmp_path / "bundle")
+        rows = [json.loads(line) for line in
+                (tmp_path / "bundle" / "derivation_lineage.jsonl").read_text().splitlines()]
+        exported = {self._key(r) for r in rows if r["object_type"] != "fact"}
+        assert {k for k in stored if k[1] != "edge1"} <= exported
 
 
 class TestBackfill:
