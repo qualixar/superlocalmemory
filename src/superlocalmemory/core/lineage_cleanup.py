@@ -114,14 +114,15 @@ def _expected(row: Any, profile_id: str, operation: dict[str, Any],
     return None
 
 
-def _operations(db: Any, profile_id: str) -> dict[str, dict[str, Any]]:
-    operations = dl._stored_operations(db, profile_id)
+def _operations(db: Any, profile_id: str, operation_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """The fact lineage of these operations, read now: a correction made a moment ago counts."""
+    operations = dl._stored_operations(db, profile_id, operation_ids)
     for entry in operations.values():
         entry["fact_ids"] = frozenset(entry["facts"])
     return operations
 
 
-def _examine(db: Any, profile_id: str, operations: dict[str, dict[str, Any]], after: int, batch: int,
+def _examine(db: Any, profile_id: str, after: int, batch: int,
              redundant: dict[str, int], kept: dict[str, int]) -> tuple[list[Any], list[str]]:
     """One batch after table row ``after``: the rows read, and the ids of those derivation reproduces."""
     columns = ",".join(dl._COMPARED)
@@ -132,6 +133,7 @@ def _examine(db: Any, profile_id: str, operations: dict[str, dict[str, Any]], af
     if not rows:
         return [], []
     objects = _objects(db, profile_id, rows)
+    operations = _operations(db, profile_id, sorted({str(r["operation_id"]) for r in rows}))
     doomed: list[str] = []
     for row in rows:
         operation = operations.get(str(row["operation_id"]))
@@ -172,16 +174,14 @@ def cleanup(
     profiles = [str(r["profile_id"]) for r in db.execute(
         "SELECT DISTINCT profile_id FROM derivation_lineage ORDER BY profile_id")]
     for profile_id in profiles:
-        operations = _operations(db, profile_id)
         while True:
             if (budget_s is not None and time.monotonic() - started >= budget_s) or (
                     should_stop is not None and should_stop()):
                 return CleanupReport(redundant, kept, deleted, done=False)
             # Read, compare and delete in one transaction: an edge erased or a summary changed in between
             # must not leave a row removed that derivation can no longer produce.
-            with (db.transaction() if not dry_run else nullcontext()):
-                rows, doomed = _examine(db, profile_id, operations, cursor.get(profile_id, 0), batch,
-                                        redundant, kept)
+            with (db.transaction(immediate=True) if not dry_run else nullcontext()):
+                rows, doomed = _examine(db, profile_id, cursor.get(profile_id, 0), batch, redundant, kept)
                 if doomed and not dry_run:
                     db.execute(f"DELETE FROM derivation_lineage WHERE object_type<>'fact' "
                                f"AND lineage_id IN ({_marks(doomed)})", tuple(doomed))

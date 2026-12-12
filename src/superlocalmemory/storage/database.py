@@ -746,8 +746,13 @@ class DatabaseManager:
         return getattr(self._txn_state, "conn", None) is not None
 
     @contextmanager
-    def transaction(self) -> Generator[None, None, None]:
-        """Atomic transaction. All writes commit or rollback together."""
+    def transaction(self, *, immediate: bool = False) -> Generator[None, None, None]:
+        """Atomic transaction. All writes commit or rollback together.
+
+        ``immediate`` takes SQLite's write lock before anything is read. Without it a transaction only
+        begins at its first write, so another process can change rows between a read and the delete that
+        was decided by it.
+        """
         if getattr(self._txn_state, "coordinator_bound", False):
             # The coordinator has already issued BEGIN IMMEDIATE.  Do not
             # create a nested transaction or steal its commit/close lifecycle.
@@ -757,6 +762,8 @@ class DatabaseManager:
             conn = self._connect()
             self._txn_state.conn = conn
             try:
+                if immediate:
+                    conn.execute("BEGIN IMMEDIATE")
                 yield
                 conn.commit()
                 _write_generation.bump()

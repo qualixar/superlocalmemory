@@ -160,10 +160,12 @@ def test_a_realistic_hub_graph_is_pruned_to_a_fixed_point_quickly(db) -> None:
         for i in range(90):  # a star of 90 stays under the pruner's own 100-edge hub cap
             _edge(db, f"c{i}", f"c{i + 1}")
     started = time.monotonic()
-    prune_graph(db, "default")
+    passes = 0
+    while not _quiet(prune_graph(db, "default")):  # a pass writes a bounded number of shortcuts
+        passes += 1
+        assert passes < 20, "the passes do not converge"
     elapsed = time.monotonic() - started
-    assert elapsed < 20
-    assert _quiet(prune_graph(db, "default"))
+    assert elapsed < 20 and passes > 1
     got = _edges(db)
     sources, targets = {a for a, _ in got}, {b for _, b in got}
     assert not (sources & targets), "a node still has both an incoming and an outgoing supersedes edge"

@@ -142,7 +142,7 @@ def test_objects_are_looked_up_by_their_id_not_by_scanning_the_profile(full_stor
     finally:
         full_store.execute = real
     lookups = {sql for sql in seen if " IN (" in sql}
-    assert len(lookups) == 4
+    assert len(lookups) == 5  # the four kinds of object, and the batch's own fact lineage
     with full_store.raw_connection() as conn:
         for sql in lookups:
             head, tail = sql.split(" IN (", 1)

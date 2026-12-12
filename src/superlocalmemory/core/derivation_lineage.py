@@ -451,15 +451,24 @@ def checkpoint_with_lineage(repository: Any, operation: Any, *,
 # ---------------------------------------------------------------------------
 
 
-def _stored_operations(db: Any, profile_id: str) -> dict[str, dict[str, Any]]:
+def _stored_operations(db: Any, profile_id: str,
+                       operation_ids: list[str] | None = None) -> dict[str, dict[str, Any]]:
     """Per operation: its derivation version, the clock of its first row and the
     stored lineage of each of its facts (this is what ``standard`` always keeps)."""
     operations: dict[str, dict[str, Any]] = {}
+    only = ""
+    params: tuple = (profile_id,)
+    if operation_ids is not None:
+        if not operation_ids:
+            return operations
+        only = f" AND operation_id IN ({','.join('?' for _ in operation_ids)})"
+        params = (profile_id, *operation_ids)
     for row in db.execute(
         "SELECT object_id,operation_id,derivation_version,source_status,source_start,"
         "source_end,source_text_sha256,unresolved_reason,created_at FROM derivation_lineage "
-        "WHERE profile_id=? AND object_type='fact' ORDER BY operation_id,object_id",
-        (profile_id,),
+        f"WHERE {'+profile_id' if operation_ids is not None else 'profile_id'}=? AND object_type='fact'{only} "
+        "ORDER BY operation_id,object_id",
+        params,
     ):
         entry = operations.setdefault(str(row["operation_id"]), dict(
             version=str(row["derivation_version"]), created_at=str(row["created_at"]),

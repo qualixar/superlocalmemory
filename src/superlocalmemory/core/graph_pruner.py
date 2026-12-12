@@ -411,42 +411,39 @@ def _collapse_supersedes_chains_batched(
     """
     from superlocalmemory.core.graph_collapse import plan_collapse
 
-    rows = db.execute(
-        "SELECT edge_id, source_id, target_id, weight FROM graph_edges "
-        "WHERE profile_id = ? AND edge_type = 'supersedes' AND source_id != target_id",
-        (profile_id,),
-    )
-    plan = plan_collapse(
-        (r["edge_id"], r["source_id"], r["target_id"], r["weight"]) for r in rows
-    )
-    if not plan:
-        return 0
-    if plan.capped:
-        logger.warning(
-            "Supersedes chain collapse stopped after %d steps; it continues on the next cycle.",
-            plan.steps,
-        )
-
+    # Read, plan and write in ONE transaction that owns the write lock: a plan made from an earlier read
+    # could put back a path through a fact erased in between, and delete the edge between two that remain.
     now = datetime.now(UTC).isoformat()
-    for start in range(0, len(plan.reweight), _BATCH_SIZE):
-        with db.transaction():
-            for edge_id, weight in plan.reweight[start:start + _BATCH_SIZE]:
-                db.execute(
-                    "UPDATE graph_edges SET weight = ? WHERE edge_id = ? AND weight < ?",
-                    (weight, edge_id, weight),
-                )
-        time.sleep(_BATCH_YIELD_S)
-    for start in range(0, len(plan.insert), _BATCH_SIZE):
-        with db.transaction():
-            for source, target, weight in plan.insert[start:start + _BATCH_SIZE]:
-                db.execute(
-                    "INSERT INTO graph_edges "
-                    "(edge_id, profile_id, source_id, target_id, edge_type, weight, created_at) "
-                    "VALUES (?,?,?,?,?,?,?)",
-                    (uuid.uuid4().hex[:16], profile_id, source, target, "supersedes", weight, now),
-                )
-        time.sleep(_BATCH_YIELD_S)
-    return _batch_delete_by_ids(db, "graph_edges", list(plan.delete_ids))
+    deleted = 0
+    with db.transaction(immediate=True):
+        rows = db.execute(
+            "SELECT edge_id, source_id, target_id, weight FROM graph_edges "
+            "WHERE profile_id = ? AND edge_type = 'supersedes' AND source_id != target_id",
+            (profile_id,),
+        )
+        plan = plan_collapse((r["edge_id"], r["source_id"], r["target_id"], r["weight"]) for r in rows)
+        if not plan:
+            return 0
+        for edge_id, weight in plan.reweight:
+            db.execute("UPDATE graph_edges SET weight = ? WHERE edge_id = ? AND weight < ?",
+                       (weight, edge_id, weight))
+        for source, target, weight in plan.insert:  # shortcuts first: a path is never missing in between
+            db.execute(
+                "INSERT INTO graph_edges "
+                "(edge_id, profile_id, source_id, target_id, edge_type, weight, created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (uuid.uuid4().hex[:16], profile_id, source, target, "supersedes", weight, now),
+            )
+        doomed = list(plan.delete_ids)
+        for start in range(0, len(doomed), _BATCH_SIZE):
+            chunk = doomed[start:start + _BATCH_SIZE]
+            db.execute(f"DELETE FROM graph_edges WHERE edge_id IN ({','.join('?' for _ in chunk)})",
+                       tuple(chunk))
+            deleted += int(db.execute("SELECT changes() AS n")[0]["n"])
+    if plan.capped:
+        logger.info("Supersedes chain collapse wrote %d shortcuts and continues on the next cycle.",
+                    len(plan.insert))
+    return deleted
 
 
 def _cap_node_degree_batched(

@@ -104,7 +104,16 @@ def cyclic_nodes(pairs: Iterable[tuple[str, str]]) -> set[str]:
     return found
 
 
-def plan_collapse(edges: Iterable[Edge], max_steps: int | None = None) -> CollapsePlan:
+#: Collapsing a node with ``m`` predecessors and ``n`` successors writes up to ``m * n`` shortcuts for
+#: ``n`` edges removed. A node over this is left as it is: its chain stays, which costs a hop, not disk.
+MAX_NODE_SHORTCUTS = 2_000
+#: Shortcuts one pass may write; the next maintenance cycle goes on.
+MAX_PASS_SHORTCUTS = 5_000
+
+
+def plan_collapse(edges: Iterable[Edge], max_steps: int | None = None, *,
+                  node_budget: int = MAX_NODE_SHORTCUTS,
+                  pass_budget: int = MAX_PASS_SHORTCUTS) -> CollapsePlan:
     """Work out the collapse of the given supersedes edges (one profile) to its fixed point."""
     best: dict[tuple[str, str], _E] = {}
     for edge_id, s, t, weight in sorted(edges, key=lambda e: (e[1], e[2], -float(e[3]), e[0])):
@@ -127,6 +136,7 @@ def plan_collapse(edges: Iterable[Edge], max_steps: int | None = None) -> Collap
     queued = set(queue)
     deleted: list[str] = []
     steps = 0
+    written = 0
     capped = False
     while queue:
         if steps >= limit:
@@ -137,6 +147,18 @@ def plan_collapse(edges: Iterable[Edge], max_steps: int | None = None) -> Collap
         if not qualifies(b):
             continue
         predecessors = sorted(in_of[b])
+        # Decided for the whole node before anything changes: a node is collapsed completely or not at all.
+        needed = 0
+        if len(predecessors) * len(out_of[b]) > node_budget:
+            needed = sum(1 for c in out_of[b] for a in predecessors
+                         if a != c and a != b and (a, c) not in best)
+            if needed > node_budget:
+                continue
+        else:
+            needed = len(predecessors) * len(out_of[b])
+        if written + needed > pass_budget:
+            capped = True
+            break
         touched: set[str] = set()
         for c in sorted(out_of[b]):
             valid = [a for a in predecessors if a != c and a != b]
@@ -152,6 +174,7 @@ def plan_collapse(edges: Iterable[Edge], max_steps: int | None = None) -> Collap
                 existing = best.get((a, c))
                 if existing is None:
                     best[(a, c)] = _E(None, shortcut_weight)
+                    written += 1
                     out_of.setdefault(a, set()).add(c)
                     in_of.setdefault(c, set()).add(a)
                 elif shortcut_weight > existing.weight:
