@@ -262,6 +262,9 @@ from superlocalmemory.storage.migrations import (
 from superlocalmemory.storage.migrations import (
     M085_import_runs as _M085,
 )
+from superlocalmemory.storage.migrations import (
+    M086_fact_vectors as _M086,
+)
 
 # Order matters: M003 creates the log table. The runner handles M003's own
 # bootstrap (it can't record itself before it exists).
@@ -566,4 +569,8 @@ DEFERRED_MIGRATIONS: list[Migration] = [
     # exactly (WS-9, D-19). Deferred: its erase trigger is built on memories.
     Migration(name=_M085.NAME, db_target="memory", ddl=_M085.DDL,
               dependencies=(_M084.NAME,)),
+    # M086 is the schema half of the cold-column split (WP-8): the side table for the vectors, its erase
+    # trigger and the mirror triggers. Additive; it moves no data (M087 does, in the background).
+    Migration(name=_M086.NAME, db_target="memory", ddl=_M086.DDL,
+              dependencies=(_M085.NAME,)),
 ]

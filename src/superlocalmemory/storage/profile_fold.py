@@ -53,7 +53,7 @@ MOVE    action_outcomes, association_edges, atomic_facts, bm25_tokens,
         entity_aliases,
         fact_access_log, fact_consolidations, fact_context, fact_hub_baseline, fact_origin,
         fact_importance, fact_outcome_score, fact_retention, fact_signatures,
-        fact_temporal_validity, fact_trust,
+        fact_temporal_validity, fact_trust, fact_vectors,
         feedback_records, import_run_items, import_runs, injection_deliveries,
         injection_receipts, injection_usage, judge_receipts,
         memories, memory_archive, memory_cues, memory_leases, need_turns,
@@ -129,6 +129,8 @@ DECISIONS: dict[str, tuple[str, str]] = {
     # rebuilds them for the target (it restarts when revisions vanish).
     "memory_leases": (MOVE, "source fingerprints of the moved facts"),
     "fact_trust": (MOVE, "class and taint go where the fact goes"),
+    "fact_vectors": (MOVE, "the cold vector columns of the moved facts (embedding, fisher_*), "
+                     "split out of atomic_facts by M086; only profile_id changes"),
     "fact_signatures": (MOVE, "the signature goes where the fact goes; only profile_id changes, "
                         "so signed_profile_id still names the profile the signature covers and "
                         "the daemon signs again for the new one after verifying the old"),
