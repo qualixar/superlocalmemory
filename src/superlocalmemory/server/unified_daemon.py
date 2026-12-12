@@ -5036,7 +5036,7 @@ def _register_dashboard_routes(application: FastAPI) -> None:
         "learning", "learning_readiness", "lifecycle", "behavioral", "compliance",
         "insights", "timeline", "abstraction", "integrity", "overtaken", "truth", "outcomes",
         "proposals", "trust", "trust_why", "delivered", "trust_overview", "whatsnew", "wiki",
-        "decisions", "portability", "kill_switch",
+        "decisions", "portability", "kill_switch", "background",
     ):
         try:
             _mod = __import__(
