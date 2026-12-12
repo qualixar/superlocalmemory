@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 from superlocalmemory.infra.data_root import state_path
+from superlocalmemory.trust.signing_key import keychain_usable
 
 logger = logging.getLogger("superlocalmemory.ingestion.credentials")
 
@@ -35,10 +36,11 @@ def store_credential(service: str, key: str, value: str) -> bool:
     """Store a credential securely. Returns True on success."""
     # Try OS keychain first
     try:
-        import keyring
-        keyring.set_password(f"{_SERVICE_PREFIX}-{service}", key, value)
-        logger.debug("Stored %s/%s in OS keychain", service, key)
-        return True
+        if keychain_usable():
+            import keyring
+            keyring.set_password(f"{_SERVICE_PREFIX}-{service}", key, value)
+            logger.debug("Stored %s/%s in OS keychain", service, key)
+            return True
     except Exception:
         pass
 
@@ -74,10 +76,11 @@ def load_credential(service: str, key: str) -> str | None:
     """Load a credential. Tries keychain first, then file."""
     # Try OS keychain
     try:
-        import keyring
-        value = keyring.get_password(f"{_SERVICE_PREFIX}-{service}", key)
-        if value:
-            return value
+        if keychain_usable():
+            import keyring
+            value = keyring.get_password(f"{_SERVICE_PREFIX}-{service}", key)
+            if value:
+                return value
     except Exception:
         pass
 
@@ -99,9 +102,10 @@ def delete_credential(service: str, key: str) -> bool:
 
     # Try keychain
     try:
-        import keyring
-        keyring.delete_password(f"{_SERVICE_PREFIX}-{service}", key)
-        deleted = True
+        if keychain_usable():
+            import keyring
+            keyring.delete_password(f"{_SERVICE_PREFIX}-{service}", key)
+            deleted = True
     except Exception:
         pass
 

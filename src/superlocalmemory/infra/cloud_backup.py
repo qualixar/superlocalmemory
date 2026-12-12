@@ -120,6 +120,13 @@ def _atomic_write_creds(store_path: Path, data: dict) -> None:
         raise
 
 
+def _keychain_usable() -> bool:
+    """False where macOS would answer with a "keychain not found" dialog (a made-up HOME) or in a test run."""
+    from superlocalmemory.trust.signing_key import keychain_usable
+
+    return keychain_usable()
+
+
 def _store_credential(key: str, value: str) -> bool:
     """Store a credential in the OS keychain (macOS/Windows/Linux).
 
@@ -128,9 +135,10 @@ def _store_credential(key: str, value: str) -> bool:
     """
     # Try OS keychain first (macOS Keychain, Windows Credential Locker, Linux SecretService)
     try:
-        import keyring
-        keyring.set_password(KEYRING_SERVICE, key, value)
-        return True
+        if _keychain_usable():
+            import keyring
+            keyring.set_password(KEYRING_SERVICE, key, value)
+            return True
     except (ImportError, _NoKeyringError):
         pass  # No keyring backend — use fallback
     except Exception as exc:
@@ -159,10 +167,11 @@ def _get_credential(key: str) -> str | None:
     """Retrieve a credential from the OS keychain or fallback store."""
     # Try OS keychain first
     try:
-        import keyring
-        val = keyring.get_password(KEYRING_SERVICE, key)
-        if val is not None:
-            return val
+        if _keychain_usable():
+            import keyring
+            val = keyring.get_password(KEYRING_SERVICE, key)
+            if val is not None:
+                return val
     except (ImportError, _NoKeyringError):
         pass
     except Exception:
@@ -193,9 +202,10 @@ def _delete_credential(key: str) -> bool:
     deleted = False
 
     try:
-        import keyring
-        keyring.delete_password(KEYRING_SERVICE, key)
-        deleted = True
+        if _keychain_usable():
+            import keyring
+            keyring.delete_password(KEYRING_SERVICE, key)
+            deleted = True
     except (ImportError, _NoKeyringError):
         pass
     except Exception:
