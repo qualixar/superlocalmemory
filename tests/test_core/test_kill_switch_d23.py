@@ -110,13 +110,15 @@ PASSES = (
 )
 #: Passes that were in the scheduler before 4.2.30 (the switch has nothing to stop in them).
 BEFORE_4230 = {"_hub_baseline_pass", "_coverage_pass", "_graph_projection_pass"}
+#: Bounded bookkeeping, not a 4.2.30 feature: runs under the kill switch like run_retention_bounded.
+RETENTION = {"_diagnostics_retention_pass"}
 
 
 def test_every_scheduler_pass_is_either_in_the_table_or_older_than_4230() -> None:
     """A new background pass cannot be added without deciding what the kill switch does to it."""
     found = {name for name, _ in inspect.getmembers(MaintenanceScheduler, inspect.isfunction)
              if name.endswith("_pass")}
-    assert found == {name for name, _ in PASSES} | BEFORE_4230
+    assert found == {name for name, _ in PASSES} | BEFORE_4230 | RETENTION
 
 
 @pytest.mark.parametrize(("method", "table"), PASSES)
