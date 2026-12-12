@@ -111,7 +111,9 @@ PASSES = (
 #: Passes that were in the scheduler before 4.2.30 (the switch has nothing to stop in them).
 BEFORE_4230 = {"_hub_baseline_pass", "_coverage_pass", "_graph_projection_pass"}
 #: Bounded bookkeeping, not a 4.2.30 feature: runs under the kill switch like run_retention_bounded.
-RETENTION = {"_diagnostics_retention_pass"}
+#: 4.2.37: the vector move is storage layout bookkeeping (it changes where a vector lives, never what recall
+#: answers), bounded per cycle, and must keep running under the switch so a store never stays half-moved.
+RETENTION = {"_diagnostics_retention_pass", "_vector_move_pass"}
 
 
 def test_every_scheduler_pass_is_either_in_the_table_or_older_than_4230() -> None:

@@ -582,6 +582,51 @@ class MaintenanceScheduler:
                 ", ".join(f"{name} x{count}" for name, count in sorted(failing.items())),
             )
 
+    #: Seconds of moving per maintenance cycle, and rows per chunk. A chunk is one short write
+    #: transaction, and the lock is released between chunks, so a save waits for at most one.
+    _VECTOR_MOVE_BUDGET_S = 20.0
+    _VECTOR_MOVE_CHUNK = 50
+
+    def _vector_move_pass(self) -> None:
+        """Move the vectors out of ``atomic_facts`` into ``fact_vectors``, a few chunks per cycle (WP-8).
+
+        Idempotent: with nothing left to move it is one cheap query. Stands down when the person has
+        restored the vectors for a downgrade (the hold file), when ``storage.vector_move`` is false in
+        config.json, or when ``SLM_FACT_VECTORS_MOVE=0``. A failure is recorded like any other step.
+        """
+        import os
+        import time
+        from pathlib import Path
+
+        from superlocalmemory.core.config import config_flag
+        from superlocalmemory.storage import fact_vectors_move as mv
+
+        try:
+            if (os.environ.get("SLM_FACT_VECTORS_MOVE", "").strip() == "0"
+                    or config_flag("storage", "vector_move", True) is False):
+                return
+            if mv.held(Path(self._db.db_path).parent):
+                return
+            with self._db.raw_connection() as conn:
+                if not mv.ready(conn) or mv.is_complete(conn):
+                    self._record_step("vector move", True)
+                    return
+                mv.ensure_guards(conn)
+            deadline = time.monotonic() + self._VECTOR_MOVE_BUDGET_S
+            cursor, moved = "", 0
+            while time.monotonic() < deadline and self._running:
+                with self._db.raw_connection() as conn:
+                    result = mv.move_chunk(conn, after=cursor, limit=self._VECTOR_MOVE_CHUNK)
+                if result.cursor is None:
+                    break
+                moved, cursor = moved + result.facts, result.cursor
+                time.sleep(0.01)
+            if moved:
+                logger.info("vector move: %d memories' vectors moved to fact_vectors this cycle", moved)
+            self._record_step("vector move", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("vector move", False, str(exc))
+
     def _diagnostics_retention_pass(self) -> None:
         """Bookkeeping that ``diagnostics.level`` bounds: old tool-event text, old undo rows.
 
@@ -867,6 +912,7 @@ class MaintenanceScheduler:
             self._record_step("retention", False, str(exc))
 
         self._diagnostics_retention_pass()
+        self._vector_move_pass()
 
         # V3.4.10: Check if auto-backup is due
         try:
