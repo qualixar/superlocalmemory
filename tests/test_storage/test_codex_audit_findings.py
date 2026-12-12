@@ -237,3 +237,47 @@ def test_an_ordinary_question_does_not(query) -> None:
     from superlocalmemory.retrieval.media_channel import media_intent
 
     assert not media_intent(query)
+
+
+# ---- M1 --------------------------------------------------------------------------------------------------
+@pytest.mark.parametrize("path", ["heartbeat", "stop"])
+def test_status_answers_while_the_supervisor_waits_for_a_worker_to_die(path) -> None:
+    import threading
+
+    from superlocalmemory.core.bgworker.supervisor import Supervisor
+
+    free: list[bool] = []
+
+    class _Slow:
+        pid = 0
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            pass
+
+        def write(self, data):
+            pass
+
+        def close(self):
+            pass
+
+        def wait(self, timeout):
+            def probe() -> None:  # another thread, as a status request is
+                got = sup._lock.acquire(timeout=0.5)
+                free.append(got)
+                if got:
+                    sup._lock.release()
+
+            other = threading.Thread(target=probe)
+            other.start()
+            other.join(2)
+            return 0
+
+    sup = Supervisor(db=object(), config=object(), sleep=lambda s: None) if "sleep" in (
+        Supervisor.__init__.__code__.co_varnames) else Supervisor(db=object(), config=object())
+    sup._handle, sup._reader = _Slow(), None
+    with sup._lock:
+        sup._kill_and_crash(0.0, "HEARTBEAT: test") if path == "heartbeat" else sup._reap()
+    assert free and all(free), "a status request would have hung behind the wait"

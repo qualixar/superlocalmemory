@@ -33,6 +33,7 @@ import time
 import uuid
 from collections.abc import Callable
 from concurrent.futures import Future, InvalidStateError
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -404,19 +405,39 @@ class Supervisor:
             except OSError:
                 pass
 
+    @contextmanager
+    def _unlocked(self):
+        """Let ``submit`` and ``status`` in while this thread waits for a process. A no-op when the caller
+        does not hold the lock."""
+        try:
+            self._lock.release()
+        except RuntimeError:
+            yield
+            return
+        try:
+            yield
+        finally:
+            self._lock.acquire()
+
     def _reap(self) -> int | None:
         """Wait for the dead worker's last words, then close it. Returns its exit code."""
         handle, reader = self._handle, self._reader
         if handle is None:
             return None
         code = handle.poll()
-        if code is None:  # gone quiet but still running: end it, so the wait below is short
-            code = handle.wait(0.2)
-            if code is None:
-                self._kill()
-                code = handle.wait(2.0)
-        if reader is not None and reader is not threading.current_thread():
-            reader.join(0.5)
+        with self._unlocked():
+            if code is None:  # gone quiet but still running: end it, so the wait below is short
+                code = handle.wait(0.2)
+                if code is None:
+                    try:
+                        handle.kill()
+                    except OSError:
+                        pass
+                    code = handle.wait(2.0)
+            if reader is not None and reader is not threading.current_thread():
+                reader.join(0.5)
+        if self._handle is not handle:  # reaped by another path while the lock was open
+            return code
         self._drain_inbox_for(self._gen)
         handle.close()
         self._handle, self._reader, self._gone = None, None, False
@@ -712,7 +733,8 @@ class Supervisor:
         self._send(p.Drain(), now)
         deadline = now + self._t.drain_wait_s
         while self._clock() < deadline and not self._exited():
-            self._sleep(0.05)
+            with self._unlocked():
+                self._sleep(0.05)
         if not self._exited():
             self._kill()
         self._reap()
