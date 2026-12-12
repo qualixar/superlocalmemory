@@ -127,6 +127,7 @@ class WorkerLoop:
             raise p.ProtocolError(f"the daemon sent a {type(message).__name__}, which a worker never receives")
 
     def _beat(self) -> None:
+        self._send(p.Heartbeat(rss_mb=_rss_mb(), job=self._current))  # the daemon sees a size at once
         while not self._finished.wait(self._heartbeat_s):
             self._send(p.Heartbeat(rss_mb=_rss_mb(), job=self._current))
 
