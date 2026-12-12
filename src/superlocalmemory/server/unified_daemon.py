@@ -2255,6 +2255,45 @@ async def _start_mesh_broker(config: Any) -> Any:
         return None
 
 
+def _start_bgworker(application: Any, engine: Any, config: Any) -> None:
+    """Start the background worker (4.2.37). A failure is logged and leaves the daemon up without it."""
+    application.state.bgworker = None
+    db = getattr(engine, "_db", None)
+    if db is None:
+        return
+    try:
+        from superlocalmemory.core import bgworker
+
+        application.state.bgworker = bgworker.start(db, config)
+    except Exception as exc:  # the daemon must come up without the background worker
+        logger.warning("background worker not started: %s", exc)
+        application.state.bgworker = None
+
+
+def _stop_bgworker(application: Any) -> None:
+    """Drain and stop the background worker before the store closes. Never raises."""
+    if getattr(application.state, "bgworker", None) is None:
+        return
+    try:
+        from superlocalmemory.core import bgworker
+
+        bgworker.stop()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("background worker stop failed: %s", exc)
+    application.state.bgworker = None
+
+
+def _root_log_level() -> int:
+    """The daemon's root logger level from ``diagnostics.level`` (WARNING at standard, INFO at full)."""
+    try:
+        from superlocalmemory.core.config import load_diagnostics_config
+        from superlocalmemory.infra import log_policy
+
+        return log_policy.root_level(load_diagnostics_config())
+    except Exception:  # an unreadable setting keeps the 4.2.36 level
+        return logging.INFO
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """Initialize engine, workers, and optional services on startup."""
@@ -3371,6 +3410,7 @@ async def lifespan(application: FastAPI):
     except Exception as exc:
         logger.debug("Health monitor init: %s", exc)
         application.state.health_monitor = None
+    _start_bgworker(application, engine, config)
 
     # Phase C: Start mesh broker (off the event loop; C-2 below needs it settled)
     application.state.mesh_broker = await _start_mesh_broker(config)
@@ -3961,6 +4001,9 @@ async def lifespan(application: FastAPI):
             _rh_stop.set()
         except Exception as exc:  # pragma: no cover — defensive
             logger.warning("recall_health monitor stop failed: %s", exc)
+
+    # Stop the background worker first (reverse start order): it drains, then the store may close.
+    _stop_bgworker(application)
 
     # Stop HealthMonitor (health_monitor.py owns a daemon thread).
     _health = getattr(application.state, "health_monitor", None)
@@ -7825,7 +7868,7 @@ def _cli_main(argv: list[str]) -> None:
     # Rotate first, then configure logging, so the first log line lands in a
     # freshly-sized file.
     rotate_oversized_logs()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.basicConfig(level=_root_log_level(), format="%(asctime)s %(message)s")
     # v3.6.9 (#33): honour SLM_DAEMON_PORT env so operators can configure the
     # port without changing the launch command. --port= arg takes precedence.
     port = int(os.environ.get("SLM_DAEMON_PORT", "") or _DEFAULT_PORT)

@@ -83,6 +83,7 @@ re-tune every boost in the system.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import sqlite3
 import threading
@@ -474,12 +475,8 @@ def _compute_graph_metrics(db: Any, profile_id: str, *, backend: Any, damping: f
     started = time.monotonic()
     notes: list[str] = []
     if isolate and prefer != "cozo":
-        # The whole computation in a separate low-priority process
-        # (core/graph_metrics_process.py); this process only writes the rows.
-        from superlocalmemory.core.graph_metrics_process import compute_rows_in_child
-
-        return _store_computed(db, profile_id, started, notes,
-                               compute_rows_in_child(db, profile_id, damping))
+        # The whole computation in a separate low-priority process; this process only writes the rows.
+        return _isolated_pass(db, profile_id, damping, started, notes)
     try:
         with _read_connection(db) as conn:
             nodes, edges = read_graph(conn, profile_id)
@@ -541,6 +538,49 @@ def _compute_graph_metrics(db: Any, profile_id: str, *, backend: Any, damping: f
     computed = metrics_rows(profile_id, nodes, edges, damping, pagerank, communities)
     computed["engine"] = engine
     return _store_computed(db, profile_id, started, notes, computed)
+
+
+#: Longest a pass waits for the background worker (its job deadline is 900 s) before reporting an error.
+_WORKER_WAIT_SECONDS = 1080.0
+
+
+def _isolated_pass(db: Any, profile_id: str, damping: float, started: float,
+                   notes: list[str]) -> GraphMetricsReport:
+    """The pass in a separate process: the background worker when it is ready, else the helper child.
+
+    The worker computes read-only and the daemon writes the rows (``bgworker.jobs.graph_metrics``); with
+    no ready worker, a worker that cannot take the job, or one that fails it, the 4.2.36 helper child
+    (``core/graph_metrics_process.py``) does the same computation. Neither ever runs it on this interpreter.
+    A worker that simply never answers is an error: a second computation beside it would only double the load.
+    """
+    from superlocalmemory.core import bgworker
+    from superlocalmemory.core.graph_metrics_process import compute_rows_in_child
+
+    path = getattr(db, "db_path", None)
+    future = None
+    if path is not None:
+        import uuid
+
+        from superlocalmemory.storage import write_generation
+
+        key = f"graph_metrics:{profile_id}:{write_generation.current()}:{uuid.uuid4().hex[:8]}"
+        future = bgworker.try_submit(
+            "graph_metrics", {"db_path": str(path), "profile_id": profile_id, "damping": float(damping)}, key=key)
+    if future is not None:
+        try:
+            report = future.result(timeout=_WORKER_WAIT_SECONDS)
+        except TimeoutError:
+            return GraphMetricsReport(
+                profile_id=profile_id, engine="networkx",
+                error=f"the background worker did not finish within {_WORKER_WAIT_SECONDS:.0f}s",
+                duration_ms=int((time.monotonic() - started) * 1000), notes=tuple(notes))
+        except Exception as exc:  # noqa: BLE001 - the helper process computes the same rows
+            logger.info("background worker could not run graph metrics (%s); using the helper process", exc)
+        else:
+            if isinstance(report, GraphMetricsReport):
+                return dataclasses.replace(report, duration_ms=int((time.monotonic() - started) * 1000),
+                                           notes=tuple(notes) + tuple(report.notes))
+    return _store_computed(db, profile_id, started, notes, compute_rows_in_child(db, profile_id, damping))
 
 
 def _store_computed(db: Any, profile_id: str, started: float, notes: list[str],

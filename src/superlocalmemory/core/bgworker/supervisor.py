@@ -254,7 +254,7 @@ class Supervisor:
             self._fail_waiting(BackgroundUnavailable("the background worker was stopped"))
             self._enter(State.STOPPED)
         # outside the lock: an apply still running needs it to finish
-        self._apply.stop()
+        self._apply.stop(timeout=3.0)  # the daemon's graceful shutdown budget is short
 
     def status(self) -> dict[str, Any]:
         """Everything ``slm doctor`` and the dashboard show about the worker."""
