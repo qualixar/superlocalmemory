@@ -85,6 +85,39 @@ def fingerprint(db: Path, columns: list[str]) -> dict[str, tuple[int, str]]:
     return out
 
 
+def existing_store_steps(db) -> tuple[int, int]:
+    """The other things the maintenance cycle does to a store that predates them, with this store's own settings."""
+    from superlocalmemory.core.config import diagnostics_for_db
+    from superlocalmemory.storage import entity_link_repair_apply, integrity_receipts
+    from superlocalmemory.storage.tool_events_slim import slim_tool_events_for_db
+
+    slimmed = slim_tool_events_for_db(db)
+    expired = 0
+    for module in (entity_link_repair_apply, integrity_receipts):
+        with db.raw_connection() as conn:
+            expired += module.expire_undo(conn, diagnostics_for_db(db).undo_expiry_days)
+    return slimmed, expired
+
+
+#: Columns the daemon itself refreshes when it opens a store; a change in them loses nothing.
+BOOKKEEPING = {"memory_kind_at"}
+
+
+def losses(diff: dict) -> list[str]:
+    """What the upgrade took away or altered. Rows the daemon added while it was open are not a loss."""
+    found = []
+    for name in ("facts", "fact_lineage"):
+        part = diff[name]
+        if part["removed"]:
+            found.append(f"{part['removed']} {name} row(s) removed")
+        changed = sorted(set(part["changed_columns"]) - BOOKKEEPING)
+        if changed:
+            found.append(f"{name} changed in {changed}")
+    if diff["embedding"]["changed"]:
+        found.append(f"{diff['embedding']['changed']} vector(s) changed")
+    return found
+
+
 def row_diff(source: Path, after: Path, columns: list[str]) -> dict:
     """Which rows were added, removed or changed, and in which columns (first ids only)."""
     conn = sqlite3.connect(f"file:{after}?mode=ro", uri=True)
@@ -145,6 +178,7 @@ def existing(args: argparse.Namespace) -> int:
     started = time.monotonic()
     cleaned = lineage_cleanup.cleanup(db, scope="fact")
     cleaned_s = round(time.monotonic() - started, 1)
+    slimmed, expired = existing_store_steps(db)
     del db
     vacuum = compaction.full_vacuum(root / "memory.db")
     after_bytes = size_of(root / "memory.db")
@@ -154,11 +188,14 @@ def existing(args: argparse.Namespace) -> int:
         "saved_mb": round((before_bytes - after_bytes) / 1048576),
         "vector_move_s": moved_s, "lineage_cleanup_s": cleaned_s, "lineage_rows_removed": cleaned.deleted,
         "vacuum_s": vacuum.seconds, "counts": {k: v[0] for k, v in after.items()},
+        "tool_events_slimmed": slimmed, "undo_rows_expired": expired,
         "different": sorted(k for k in before if before[k] != after[k]),
     }
-    if report["different"]:
-        report["diff"] = row_diff(source / "memory.db", root / "memory.db", columns)
-    report["pass"] = not report["different"] and before_bytes - after_bytes >= 500 * 1048576
+    report["diff"] = row_diff(source / "memory.db", root / "memory.db", columns)
+    lost = losses(report["diff"])
+    lost += [f"{k} differ" for k in ("edges", "fisher_mean", "fisher_variance") if k in report["different"]]
+    report["losses"] = lost
+    report["pass"] = not lost and before_bytes - after_bytes >= 500 * 1048576
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
