@@ -85,6 +85,40 @@ def fingerprint(db: Path, columns: list[str]) -> dict[str, tuple[int, str]]:
     return out
 
 
+def row_diff(source: Path, after: Path, columns: list[str]) -> dict:
+    """Which rows were added, removed or changed, and in which columns (first ids only)."""
+    conn = sqlite3.connect(f"file:{after}?mode=ro", uri=True)
+    conn.execute("ATTACH DATABASE ? AS s", (f"file:{source}?mode=ro",))
+    out: dict = {}
+    vector = ("COALESCE(v.embedding, m.embedding)"
+              if conn.execute("SELECT 1 FROM main.sqlite_master WHERE name='fact_vectors'").fetchone()
+              else "m.embedding")
+    for name, table, key, where in (("facts", "atomic_facts", "fact_id", "1"),
+                                    ("fact_lineage", "derivation_lineage", "lineage_id", "object_type='fact'")):
+        ids = f"SELECT {key} FROM {{db}}.{table} WHERE {where}"
+        added = conn.execute(f"SELECT count(*), min({key}) FROM ({ids.format(db='main')} EXCEPT "
+                             f"{ids.format(db='s')})").fetchone()
+        removed = conn.execute(f"SELECT count(*), min({key}) FROM ({ids.format(db='s')} EXCEPT "
+                               f"{ids.format(db='main')})").fetchone()
+        cols = columns if name == "facts" else [r[1] for r in conn.execute(f"PRAGMA s.table_info({table})")]
+        changed = {}
+        for col in cols:
+            n = conn.execute(f"SELECT count(*) FROM main.{table} m JOIN s.{table} o USING ({key}) "
+                             f"WHERE m.{col} IS NOT o.{col}").fetchone()[0]
+            if n:
+                changed[col] = n
+        out[name] = {"added": added[0], "removed": removed[0], "changed_columns": changed,
+                     "example_added": added[1], "example_removed": removed[1]}
+    join = "LEFT JOIN main.fact_vectors v ON v.fact_id=m.fact_id" if "v." in vector else ""
+    out["embedding"] = {"changed": conn.execute(
+        f"SELECT count(*) FROM main.atomic_facts m {join} JOIN s.atomic_facts o ON o.fact_id=m.fact_id "
+        f"WHERE o.embedding IS NOT NULL AND {vector} IS NOT o.embedding").fetchone()[0], "added": conn.execute(
+        f"SELECT count(*) FROM main.atomic_facts m {join} LEFT JOIN s.atomic_facts o ON o.fact_id=m.fact_id "
+        f"WHERE o.embedding IS NULL AND {vector} IS NOT NULL").fetchone()[0]}
+    conn.close()
+    return out
+
+
 def existing(args: argparse.Namespace) -> int:
     source, workdir = refuse_live(args.source), refuse_live(args.workdir)
     workdir.mkdir(parents=True, exist_ok=True)
@@ -122,6 +156,8 @@ def existing(args: argparse.Namespace) -> int:
         "vacuum_s": vacuum.seconds, "counts": {k: v[0] for k, v in after.items()},
         "different": sorted(k for k in before if before[k] != after[k]),
     }
+    if report["different"]:
+        report["diff"] = row_diff(source / "memory.db", root / "memory.db", columns)
     report["pass"] = not report["different"] and before_bytes - after_bytes >= 500 * 1048576
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
@@ -138,12 +174,18 @@ def fresh(args: argparse.Namespace) -> int:
     try:
         time.sleep(30)
         start_bytes = size_of(root / "memory.db")
-        failed = 0
+        failed, waited = 0, 0
         for i in range(args.saves):
-            status, _ = post(f"http://127.0.0.1:{args.port}/remember", {
-                "content": f"Team note {i}: service {i % 37} moved to region {i % 11} on day {i % 28 + 1}; "
-                           f"owner {i % 23} confirmed the rollback plan and the budget of {i * 13 % 997} units.",
-                "profile": "default"})
+            body = {"content": f"Team note {i}: service {i % 37} moved to region {i % 11} on day {i % 28 + 1}; "
+                               f"owner {i % 23} confirmed the rollback plan and the budget of {i * 13 % 997} units.",
+                    "profile": "default"}
+            status, _ = post(f"http://127.0.0.1:{args.port}/remember", body)
+            for _ in range(60):  # the write rate limit answers 429: wait, as a client would
+                if status != 429:
+                    break
+                waited += 1
+                time.sleep(2)
+                status, _ = post(f"http://127.0.0.1:{args.port}/remember", body)
             failed += 0 if 200 <= status < 300 else 1
         last, still = -1, 0
         deadline = time.monotonic() + 1800
@@ -158,7 +200,7 @@ def fresh(args: argparse.Namespace) -> int:
     counts = {t: conn.execute(f"SELECT count(*) FROM {t}").fetchone()[0]
               for t in ("atomic_facts", "graph_edges", "derivation_lineage")}
     conn.close()
-    report = {"code": args.code, "saves": args.saves, "failed": failed, "start_bytes": start_bytes,
+    report = {"code": args.code, "saves": args.saves, "failed": failed, "rate_limit_waits": waited, "start_bytes": start_bytes,
               "end_bytes": end_bytes, "growth_mb": round((end_bytes - start_bytes) / 1048576, 2), "counts": counts}
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
