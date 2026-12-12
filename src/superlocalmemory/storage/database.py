@@ -19,12 +19,14 @@ import platform
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Generator, NoReturn
 
 from superlocalmemory.storage import erasure_derived, projection_outbox, store_signature
+from superlocalmemory.storage import fact_vectors as _fact_vectors
 from superlocalmemory.storage import write_generation as _write_generation
 from superlocalmemory.storage.correction_cases import SAVED_SUCCESSOR_PARAMS, SAVED_SUCCESSOR_SQL
 from superlocalmemory.storage.embedding_codec import (
@@ -1189,7 +1191,17 @@ class DatabaseManager:
                 _insert_with_knowledge_anchor()
         return fact.fact_id
 
-    def _row_to_fact(self, row: sqlite3.Row) -> AtomicFact:
+    def _rows_to_facts(self, rows: Sequence[Any]) -> list[AtomicFact]:
+        """Deserialize ``SELECT *`` rows into facts, filling vectors the inline columns no longer hold.
+
+        Since M086/M087 the vectors of a fact live in ``fact_vectors``; a row whose inline vector is NULL
+        gets it from there (one query per 500 such rows, none on a store that has not been split).
+        """
+        dicts = [dict(r) for r in rows]
+        _fact_vectors.overlay(self, dicts)
+        return [self._row_to_fact(d) for d in dicts]
+
+    def _row_to_fact(self, row: sqlite3.Row | dict[str, Any]) -> AtomicFact:
         """Deserialize a row into AtomicFact."""
         d = dict(row)
         return AtomicFact(
@@ -1340,7 +1352,7 @@ class DatabaseManager:
             "ORDER BY importance DESC",
             (*params,),
         )
-        facts = [self._row_to_fact(r) for r in rows]
+        facts = self._rows_to_facts(rows)
         if not facts:
             return facts
         try:
@@ -1560,7 +1572,7 @@ class DatabaseManager:
             "ORDER BY created_at DESC LIMIT ?",
             (*params, int(limit)),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def get_session_facts(self, profile_id: str, session_id: str) -> list[AtomicFact]:
         """One session's visible facts, newest first, read through idx_facts_session."""
@@ -1569,7 +1581,7 @@ class DatabaseManager:
             f"{self.visible_fact_clause()} ORDER BY created_at DESC",
             (profile_id, session_id),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def get_external_visible_facts(
         self,
@@ -1601,7 +1613,7 @@ class DatabaseManager:
             f"{self.visible_fact_clause()} ORDER BY created_at DESC",
             (*params, profile_id),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def get_external_visible_embeddings(
         self,
@@ -1680,7 +1692,7 @@ class DatabaseManager:
             "ORDER BY created_at DESC",
             (*params, fact_type.value),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     # Allowed columns for partial updates (prevents SQL injection via dict keys)
     _UPDATABLE_FACT_COLUMNS: frozenset[str] = frozenset({
@@ -2016,7 +2028,7 @@ class DatabaseManager:
             "ORDER BY confidence DESC",
             (memory_id, *params),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def store_edge(self, edge: GraphEdge) -> str:
         """Persist a graph edge. Returns edge_id.
@@ -2222,7 +2234,7 @@ class DatabaseManager:
                ORDER BY fts.rank LIMIT ?""",
             (match_expr, *params, limit),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def list_tables(self) -> set[str]:
         """All table names in the database."""
@@ -2275,7 +2287,7 @@ class DatabaseManager:
             rows = self.execute(
                 "SELECT * FROM atomic_facts WHERE fact_id = ?", (fact_id,),
             )
-        return self._row_to_fact(rows[0]) if rows else None
+        return self._rows_to_facts(rows[:1])[0] if rows else None
 
     def get_facts_by_ids(
         self, fact_ids: list[str], profile_id: str,
@@ -2329,7 +2341,7 @@ class DatabaseManager:
             "ORDER BY created_at DESC",
             (*fact_ids, *params),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def visible_fact_ids(
         self, fact_ids: list[str] | tuple[str, ...], profile_id: str,

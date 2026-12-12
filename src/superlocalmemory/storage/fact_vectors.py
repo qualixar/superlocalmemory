@@ -29,6 +29,13 @@ _MISSING: Any = object()
 _CHUNK = 500
 
 
+def _q(conn: Any, sql: str, params: Sequence[Any] = ()) -> list[Any]:
+    """Run a read and return its rows. Works on a sqlite3 connection (cursor) and on ``DatabaseManager``
+    (which already returns a list), so the accessor serves both."""
+    out = conn.execute(sql, tuple(params))
+    return out.fetchall() if hasattr(out, "fetchall") else list(out)
+
+
 def _check_columns(columns: Iterable[str]) -> tuple[str, ...]:
     cols = tuple(columns)
     bad = [c for c in cols if c not in COLUMNS]
@@ -39,13 +46,12 @@ def _check_columns(columns: Iterable[str]) -> tuple[str, ...]:
 
 def has_table(conn: sqlite3.Connection) -> bool:
     """True once M086 has created the side table on this store."""
-    return bool(conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_vectors'").fetchone())
+    return bool(_q(conn, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='fact_vectors'"))
 
 
 def inline_columns(conn: sqlite3.Connection) -> tuple[str, ...]:
     """The vector columns that still physically exist on ``atomic_facts`` (all of them today)."""
-    have = {r[1] for r in conn.execute("PRAGMA table_info(atomic_facts)")}
+    have = {r[1] for r in _q(conn, "PRAGMA table_info(atomic_facts)")}
     return tuple(c for c in COLUMNS if c in have)
 
 
@@ -78,9 +84,29 @@ def get_many(conn: sqlite3.Connection, fact_ids: Sequence[str],
         join = "LEFT JOIN fact_vectors v ON v.fact_id = f.fact_id" if side else ""
         sql = (f"SELECT f.fact_id AS fact_id, {', '.join(parts)} FROM atomic_facts f {join} "
                f"WHERE f.fact_id IN ({marks})")
-        for row in conn.execute(sql, chunk):
+        for row in _q(conn, sql, chunk):
             out[row[0]] = {c: row[i + 1] for i, c in enumerate(cols)}
     return out
+
+
+def overlay(conn: Any, rows: Sequence[dict[str, Any]]) -> None:
+    """Fill the vector columns of fact row dicts (``SELECT *`` results) from the side table, in place.
+
+    Only a column that is empty on the row is filled, so a store that has not been split (inline values
+    present) costs nothing and a row whose inline value still exists keeps it. One query per 500 rows,
+    and none when the side table is absent or every row already has all its vectors.
+    """
+    need = [r for r in rows if "fact_id" in r and "embedding" in r
+            and any(r.get(c) is None for c in COLUMNS)]
+    if not need or not has_table(conn):
+        return
+    found = get_many(conn, [r["fact_id"] for r in need])
+    for r in need:
+        got = found.get(r["fact_id"])
+        if got:
+            for c in COLUMNS:
+                if r.get(c) is None and got[c] is not None:
+                    r[c] = got[c]
 
 
 def put(conn: sqlite3.Connection, fact_id: str, profile_id: str, *,
@@ -138,7 +164,7 @@ def iter_vectors(conn: sqlite3.Connection, profile_id: str, column: str = "embed
            f"WHERE f.profile_id = ? AND f.fact_id > ? AND {expr} IS NOT NULL "
            f"ORDER BY f.fact_id LIMIT ?")
     while True:
-        rows = conn.execute(sql, (profile_id, last, chunk)).fetchall()
+        rows = _q(conn, sql, (profile_id, last, chunk))
         if not rows:
             return
         for fid, val in rows:
@@ -179,9 +205,8 @@ def after_inline_swap(conn: sqlite3.Connection) -> int:
     if not inline:
         return 0
     backed = " OR ".join(f"a.{c} IS NOT NULL" for c in inline)
-    moved = conn.execute(
-        f"SELECT 1 FROM fact_vectors v JOIN atomic_facts a ON a.fact_id = v.fact_id "
-        f"WHERE NOT ({backed}) LIMIT 1").fetchone()
+    moved = _q(conn, f"SELECT 1 FROM fact_vectors v JOIN atomic_facts a ON a.fact_id = v.fact_id "
+                     f"WHERE NOT ({backed}) LIMIT 1")
     if moved:
         raise SplitStoreSwitchError(
             "vectors of this store have been moved out of atomic_facts; the embedding switch must run on "
@@ -193,4 +218,4 @@ def after_inline_swap(conn: sqlite3.Connection) -> int:
 
 
 __all__ = ["COLUMNS", "SplitStoreSwitchError", "after_inline_swap", "clear", "delete", "get",
-           "get_many", "has_table", "inline_columns", "iter_vectors", "put", "rebind_triggers"]
+           "get_many", "has_table", "inline_columns", "iter_vectors", "overlay", "put", "rebind_triggers"]

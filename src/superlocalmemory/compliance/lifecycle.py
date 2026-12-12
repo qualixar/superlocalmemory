@@ -131,7 +131,7 @@ class LifecycleManager:
             "SELECT * FROM atomic_facts WHERE profile_id = ? AND lifecycle = 'archived'",
             (profile_id,),
         )
-        return [self._db._row_to_fact(r) for r in rows]
+        return self._db._rows_to_facts(rows)
 
     # -- Internal ----------------------------------------------------------
 
