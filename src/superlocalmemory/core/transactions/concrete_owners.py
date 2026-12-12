@@ -404,9 +404,10 @@ class VectorOwner(_FactScopedOwner):
         """
         if not context.fact_ids:
             return set()
+        vector = _fv.col_expr(self._db, "embedding")
         rows = self._db.execute(
             f"SELECT fact_id FROM atomic_facts WHERE profile_id = ? "
-            f"AND embedding IS NOT NULL AND embedding != '' "
+            f"AND {vector} IS NOT NULL AND {vector} != '' "
             f"AND fact_id IN ({_placeholders(len(context.fact_ids))})",
             (context.profile_id, *context.fact_ids),
         )

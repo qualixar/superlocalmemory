@@ -34,6 +34,7 @@ from pathlib import Path
 from superlocalmemory.learning.fact_outcome_joins import (
     has_recent_positive_reward,
 )
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import decode_embedding
 from superlocalmemory.storage.write_lock import get_write_lock
 
@@ -93,7 +94,7 @@ def run_reward_gated_archive(
         placeholders = ",".join("?" for _ in candidate_fact_ids)
         rows = conn_r.execute(
             f"SELECT fact_id, content, canonical_entities_json, importance, "
-            f"       confidence, embedding, created_at "
+            f"       confidence, {_fv.col_expr(conn_r, 'embedding')} AS embedding, created_at "
             f"FROM atomic_facts "
             f"WHERE profile_id = ? AND fact_id IN ({placeholders}) "
             f"  AND (archive_status IS NULL OR archive_status = 'live')",

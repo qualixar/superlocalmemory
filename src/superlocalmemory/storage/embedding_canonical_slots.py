@@ -58,13 +58,48 @@ def layout(conn: Any) -> str:
     return "mixed"
 
 
+def _inline_twins_staged(conn: Any) -> bool:
+    twins = [next_name(c) for c in CANONICAL if next_name(c) in _columns(conn)]
+    if not twins:
+        return False
+    staged = " OR ".join(f"{t} IS NOT NULL" for t in twins)
+    return conn.execute(f"SELECT 1 FROM atomic_facts WHERE {staged} LIMIT 1").fetchone() is not None
+
+
 def _where(conn: Any) -> str:
-    """The table the live columns and twins are in right now; refuses a half-moved store."""
+    """The table the live columns and twins are in right now.
+
+    On a split store anything saved or updated since the move holds its vector inline until the mover takes
+    it. That is a vector waiting to move, not a second layout: the switch stays on the side table and takes
+    the waiting ones across before it renames anything (:func:`_settle`). Only a store whose twins were
+    staged inline and then found half-moved is refused.
+    """
     kind = layout(conn)
     if kind == "mixed":
-        raise _fv.SplitStoreSwitchError(
-            "vectors are still being moved into their own table; try the switch again in a few minutes")
+        if _inline_twins_staged(conn):
+            raise _fv.SplitStoreSwitchError(
+                "vectors are still being moved into their own table; try the switch again in a few minutes")
+        return "fact_vectors"
     return "fact_vectors" if kind == "side" else "atomic_facts"
+
+
+def _settle(conn: Any) -> None:
+    """Move every vector still waiting inline to the side table. Caller holds the write transaction."""
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    if _where(conn) != "fact_vectors" or layout(conn) == "side":
+        return
+    root = mv._data_root(conn)
+    if root is not None and mv.held(root):
+        raise _fv.SplitStoreSwitchError(
+            "the vectors are being put back for a downgrade; finish that (or cancel it) before a model switch")
+    mv.ensure_guards(conn)
+    cursor = ""
+    while True:
+        result = mv.move_chunk(conn, after=cursor, for_switch=True)
+        if result.cursor is None:
+            break
+        cursor = result.cursor
 
 
 def next_expr(conn: Any, column: str, alias: str = "f") -> str:
@@ -88,6 +123,7 @@ def next_name(column: str) -> str:
 
 def ensure_next_columns(conn: Any) -> list[str]:
     """Add the ``*_next`` twins that are missing (O(1) each). Returns the live names."""
+    _settle(conn)
     if _where(conn) == "fact_vectors":
         return list(CANONICAL)  # M086 made every twin
     present = _columns(conn)
@@ -153,6 +189,7 @@ def _log_every_vector_changed(conn: Any) -> None:
 def swap(conn: Any) -> list[str]:
     """Exchange every live column with its twin. Caller holds the write txn."""
     swapped = []
+    _settle(conn)  # what was saved during the switch goes across first, so the rename covers it
     table = _where(conn)
     present = ({str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")})
     for column in CANONICAL:

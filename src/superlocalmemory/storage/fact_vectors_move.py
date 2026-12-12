@@ -91,10 +91,40 @@ def guards_in_place(conn: sqlite3.Connection) -> bool:
     return True
 
 
+def repair_mirror_triggers(conn: sqlite3.Connection) -> bool:
+    """Put the mirror and erase triggers back when they are not the ones this version writes.
+
+    SQLite rewrites a trigger when a column it names is renamed. A 4.2.36 model switch (after a downgrade)
+    renames ``embedding`` and its twin, so the mirror triggers then watch the twin: clearing the twins would
+    set every side vector to NULL. Whatever rewrote them also wrote inline vectors the side table never saw,
+    so where a column has an inline value, that value wins. Returns whether anything was repaired.
+    """
+    from superlocalmemory.storage.migrations import M086_fact_vectors as m086
+
+    if not ready(conn):
+        return False
+
+    def squeeze(sql: str) -> str:
+        return " ".join(sql.replace("IF NOT EXISTS ", "").split()).rstrip(";")
+
+    stored = {str(r[0]): str(r[1]) for r in conn.execute(
+        "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_fact_vectors_%'")}
+    if all(squeeze(stored.get(name, "")) == squeeze(sql) for name, sql in m086.TRIGGERS.items()):
+        return False
+    present = {str(r[1]) for r in conn.execute("PRAGMA table_info(atomic_facts)")}
+    for column in m086.LIVE_COLUMNS:
+        if column in present:
+            conn.execute(f"UPDATE fact_vectors SET {column} = NULL WHERE {column} IS NOT NULL AND fact_id IN "
+                         f"(SELECT fact_id FROM atomic_facts WHERE {column} IS NOT NULL)")
+    m086.create_triggers(conn, replace=True)
+    return True
+
+
 def ensure_guards(conn: sqlite3.Connection) -> None:
     """Re-create the two triggers with the guard. Caller owns the transaction. Idempotent."""
     if not ready(conn):
         raise MoveError("fact_vectors is not set up (M086 has not run)")
+    repair_mirror_triggers(conn)
     _hbt.rebind(conn)
     row = _one(conn, "SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?",
                (_fsc.trigger_name("update_vector"),))
@@ -144,11 +174,14 @@ def held(data_root: Path) -> bool:
 
 def moved_out(db_path: str | Path) -> int:
     """How many facts keep a vector ONLY in ``fact_vectors`` (their inline column is empty). 4.2.36 does
-    not read that table, so a downgrade is refused while this is above zero."""
+    not read that table, so a downgrade is refused while this is above zero. ``-1``: the store could not be
+    read, which also refuses the downgrade."""
+    if not Path(db_path).exists():
+        return 0
     try:
         conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
     except sqlite3.Error:
-        return 0
+        return -1
     try:
         if not ready(conn):
             return 0
@@ -156,7 +189,7 @@ def moved_out(db_path: str | Path) -> int:
         return int(conn.execute("SELECT COUNT(*) FROM fact_vectors v JOIN atomic_facts a "
                                 f"ON a.fact_id = v.fact_id WHERE {only_side}").fetchone()[0])
     except sqlite3.Error:
-        return 0
+        return -1
     finally:
         conn.close()
 
@@ -165,22 +198,33 @@ def _flag(conn: sqlite3.Connection, value: int) -> None:
     conn.execute("UPDATE fact_vectors_flags SET sweeping = ? WHERE id = 1", (value,))
 
 
-def move_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEFAULT_CHUNK) -> ChunkResult:
+def _data_root(conn: sqlite3.Connection) -> Path | None:
+    main = next((row[2] for row in conn.execute("PRAGMA database_list") if row[1] == "main"), "")
+    return Path(main).parent if main else None
+
+
+def move_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEFAULT_CHUNK,
+               for_switch: bool = False) -> ChunkResult:
     """Move up to ``limit`` facts (by fact_id, after ``after``) inline -> side, verified, then empty inline."""
     if not ready(conn):
         raise MoveError("fact_vectors is not set up (M086 has not run)")
     if not guards_in_place(conn):
         raise MoveError("the vector-change triggers have no guard yet; call ensure_guards first")
-    if reindex_active(conn):
+    if not for_switch and reindex_active(conn):
         raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
-    rows = conn.execute(
-        f"SELECT fact_id, profile_id, {_COLS} FROM atomic_facts "
-        f"WHERE fact_id > ? AND ({_ANY_INLINE}) ORDER BY fact_id LIMIT ?", (after, int(limit))).fetchall()
-    if not rows:
+    root = _data_root(conn)
+    if root is not None and held(root):  # asked to stay inline (a downgrade): move nothing more
         return ChunkResult(0, 0, None)
     conn.execute("SAVEPOINT fv_move")
     try:
         _flag(conn, 1)
+        rows = conn.execute(
+            f"SELECT fact_id, profile_id, {_COLS} FROM atomic_facts "
+            f"WHERE fact_id > ? AND ({_ANY_INLINE}) ORDER BY fact_id LIMIT ?", (after, int(limit))).fetchall()
+        if not rows:
+            _flag(conn, 0)
+            conn.execute("RELEASE fv_move")
+            return ChunkResult(0, 0, None)
         mismatched = 0
         for row in rows:
             fact_id, profile_id, inline = row[0], row[1], dict(zip(COLUMNS, row[2:], strict=True))
@@ -222,16 +266,18 @@ def restore_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEF
         raise MoveError("the vector-change triggers have no guard yet; call ensure_guards first")
     if reindex_active(conn):
         raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
-    rows = conn.execute(
-        f"SELECT v.fact_id, {', '.join('v.' + c for c in COLUMNS)} FROM fact_vectors v "
-        f"JOIN atomic_facts a ON a.fact_id = v.fact_id "
-        f"WHERE v.fact_id > ? AND ({' OR '.join(f'(v.{c} IS NOT NULL AND a.{c} IS NULL)' for c in COLUMNS)}) "
-        f"ORDER BY v.fact_id LIMIT ?", (after, int(limit))).fetchall()
-    if not rows:
-        return ChunkResult(0, 0, None)
     conn.execute("SAVEPOINT fv_restore")
     try:
         _flag(conn, 1)
+        rows = conn.execute(
+            f"SELECT v.fact_id, {', '.join('v.' + c for c in COLUMNS)} FROM fact_vectors v "
+            f"JOIN atomic_facts a ON a.fact_id = v.fact_id "
+            f"WHERE v.fact_id > ? AND ({' OR '.join(f'(v.{c} IS NOT NULL AND a.{c} IS NULL)' for c in COLUMNS)}) "
+            f"ORDER BY v.fact_id LIMIT ?", (after, int(limit))).fetchall()
+        if not rows:
+            _flag(conn, 0)
+            conn.execute("RELEASE fv_restore")
+            return ChunkResult(0, 0, None)
         for row in rows:
             for i, c in enumerate(COLUMNS):
                 if row[1 + i] is not None:
@@ -242,6 +288,8 @@ def restore_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEF
             f"SELECT fact_id, {_COLS} FROM atomic_facts WHERE fact_id IN ({marks})", [r[0] for r in rows])}
         for row in rows:
             for i, c in enumerate(COLUMNS):
+                if row[0] not in back:  # erased while this ran: there is nothing to put back
+                    continue
                 if row[1 + i] is not None and _digest(back[row[0]][i]) != _digest(row[1 + i]):
                     raise MoveError(f"restore verification failed for fact {row[0]} column {c}")
         _flag(conn, 0)

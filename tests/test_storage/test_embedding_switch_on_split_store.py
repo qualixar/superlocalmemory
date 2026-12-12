@@ -146,16 +146,87 @@ def test_a_second_switch_clears_the_replaced_vectors_from_fact_vectors(split_sto
         conn.close()
 
 
-def test_a_switch_refuses_to_start_while_the_move_is_half_done_and_loses_nothing(store, monkeypatch) -> None:  # noqa: F811
-    root, db_path = store
+def _vectors(conn) -> dict:
+    got = fact_vectors.get_many(conn, [r[0] for r in conn.execute("SELECT fact_id FROM atomic_facts")],
+                                ["embedding", "fisher_mean"])
+    return {k: (v["embedding"], v["fisher_mean"]) for k, v in got.items()}
+
+
+def test_a_switch_on_a_half_moved_store_finishes_the_move_and_loses_nothing(store) -> None:  # noqa: F811
+    _root, db_path = store
     conn = _open(db_path)
     try:
         M086.apply(conn)
         mv.run(conn, limit=5, max_chunks=1)
         assert slots.layout(conn) == "mixed"
-        with pytest.raises(fact_vectors.SplitStoreSwitchError, match="still being moved"):
+        before = _vectors(conn)
+        slots.ensure_next_columns(conn)
+        assert slots.layout(conn) == "side"
+        assert _vectors(conn) == before and len(before) == N
+    finally:
+        conn.close()
+
+
+def test_a_switch_is_refused_while_vectors_are_being_put_back_for_a_downgrade(store) -> None:  # noqa: F811
+    root, db_path = store
+    conn = _open(db_path)
+    try:
+        M086.apply(conn)
+        mv.run(conn, limit=5, max_chunks=1)
+        mv.hold(db_path.parent)
+        before = _vectors(conn)
+        with pytest.raises(fact_vectors.SplitStoreSwitchError, match="downgrade"):
             slots.ensure_next_columns(conn)
-        assert mv.status(conn)["facts"] == N
+        assert _vectors(conn) == before
+    finally:
+        conn.close()
+
+
+class _SavesDuringTheSwitch(FakeEmbedder):
+    """The new model's embedder, with one memory saved the ordinary way while it is working."""
+
+    def __init__(self, db_path) -> None:
+        super().__init__(4, "new")
+        self.db_path, self.saved = db_path, False
+
+    def _save_one(self) -> None:
+        if self.saved:
+            return
+        self.saved = True
+        conn = _open(self.db_path)
+        try:
+            columns = [r[1] for r in conn.execute("PRAGMA table_info(atomic_facts)")]
+            row = dict(zip(columns, conn.execute("SELECT * FROM atomic_facts LIMIT 1").fetchone(), strict=True))
+            row.update(fact_id="saved-mid-switch", content="saved while the model was being switched",
+                       embedding=b"\x02" * 32, fisher_mean=b"\x03" * 32, fisher_variance=b"\x04" * 32)
+            for twin in ("embedding_next", "fisher_mean_next", "fisher_variance_next"):
+                if twin in row:
+                    row[twin] = None
+            conn.execute(f"INSERT INTO atomic_facts ({', '.join(row)}) VALUES ({', '.join('?' for _ in row)})",
+                         tuple(row.values()))
+        finally:
+            conn.close()
+
+    def embed_batch(self, texts, *args, **kwargs):
+        self._save_one()
+        return super().embed_batch(texts, *args, **kwargs)
+
+    def embed(self, text, *args, **kwargs):
+        self._save_one()
+        return super().embed(text, *args, **kwargs)
+
+
+def test_a_save_during_the_switch_does_not_fail_it(split_store, monkeypatch) -> None:
+    root, db_path = split_store
+    embedder = _SavesDuringTheSwitch(db_path)
+    view = _run(root, db_path, {"new-model": embedder}, monkeypatch)
+    assert embedder.saved, "the save must have happened while the job ran"
+    assert view["state"] == "activated", view
+    conn = _open(db_path)
+    try:
+        got = fact_vectors.get_many(conn, ["saved-mid-switch"], ["embedding"])["saved-mid-switch"]
+        assert len(got["embedding"]) == 16, "the memory saved mid-switch holds the new model's vector"
+        assert conn.execute("SELECT count(*) FROM atomic_facts WHERE embedding IS NOT NULL").fetchone()[0] == 0
     finally:
         conn.close()
 

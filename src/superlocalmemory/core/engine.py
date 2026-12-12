@@ -317,6 +317,18 @@ class MemoryEngine:
                 f"ingestion migration failed: {exc}"
             ) from exc
 
+        # 4.2.37: another version's column renames (a model switch after a downgrade) rewrite the
+        # vector mirror triggers; put them back before anything writes or reads a vector.
+        try:
+            from superlocalmemory.storage import fact_vectors_move
+
+            with self._db.raw_connection() as conn:
+                if fact_vectors_move.repair_mirror_triggers(conn):
+                    logger.warning("the vector mirror triggers had been rewritten by another version "
+                                   "and were restored")
+        except Exception as exc:
+            logger.warning("could not check the vector mirror triggers: %s", exc)
+
         # V3.4.10: Apply "Fortress" schema (backup_destinations, entity_blacklist)
         try:
             from superlocalmemory.storage.schema_v3410 import apply_v3410_schema

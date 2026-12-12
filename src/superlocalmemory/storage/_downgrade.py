@@ -146,7 +146,10 @@ def _blockers(learning_db: Path, memory_db: Path, target_schema: int) -> list[st
         from superlocalmemory.storage import fact_vectors_move
 
         moved = fact_vectors_move.moved_out(memory_db)
-        if moved:
+        if moved < 0:
+            problems.append("the memory store could not be read to check where its vectors are; stop "
+                            "SuperLocalMemory and try again")
+        elif moved:
             problems.append(f"{moved} memories keep their vectors in a table the older version does not read; "
                             f"run `slm db restore-inline-vectors` first")
     return problems
