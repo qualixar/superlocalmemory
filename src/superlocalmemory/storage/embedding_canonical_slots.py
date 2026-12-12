@@ -78,6 +78,13 @@ def _rebind_hub_baseline_trigger(conn: Any) -> None:
     hub_baseline_trigger.rebind(conn)
 
 
+def _sync_side_table(conn: Any) -> None:
+    """The swap renamed the inline columns; ``fact_vectors`` (M086) must not keep the old model's vectors."""
+    from superlocalmemory.storage import fact_vectors
+
+    fact_vectors.after_inline_swap(conn)
+
+
 def _log_every_vector_changed(conn: Any) -> None:
     from superlocalmemory.storage import fact_search_changes as fsc
 
@@ -103,6 +110,7 @@ def swap(conn: Any) -> list[str]:
         swapped.append(column)
     _recreate_vector_trigger(conn)
     _rebind_hub_baseline_trigger(conn)
+    _sync_side_table(conn)
     _log_every_vector_changed(conn)
     return swapped
 

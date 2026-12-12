@@ -156,5 +156,41 @@ def rebind_triggers(conn: sqlite3.Connection) -> None:
     _M086.create_triggers(conn, replace=True)
 
 
-__all__ = ["COLUMNS", "clear", "delete", "get", "get_many", "has_table", "inline_columns",
-           "iter_vectors", "put", "rebind_triggers"]
+class SplitStoreSwitchError(RuntimeError):
+    """An embedding switch met vectors that no longer exist inline (the store is split)."""
+
+
+def after_inline_swap(conn: sqlite3.Connection) -> int:
+    """Make the side table agree with an embedding switch that swapped the INLINE columns.
+
+    The switch renames ``atomic_facts`` columns, which fires no ``UPDATE OF`` trigger, so every side row
+    still holds the vector from BEFORE the switch while the inline column now holds the new one, and a
+    read that prefers the side value would answer with the old model's vectors. So: re-create the triggers
+    (the rename moved them onto the old column) and drop the side rows that an inline value backs; reads
+    then fall back to the new inline value and the background move copies it again.
+
+    Returns the number of side rows dropped. Raises ``SplitStoreSwitchError`` BEFORE changing anything when
+    a side row has no inline value (the background move already emptied it): that vector cannot be
+    re-derived by dropping, and the switch must run on ``fact_vectors`` itself.
+    """
+    if not has_table(conn):
+        return 0
+    inline = inline_columns(conn)
+    if not inline:
+        return 0
+    backed = " OR ".join(f"a.{c} IS NOT NULL" for c in inline)
+    moved = conn.execute(
+        f"SELECT 1 FROM fact_vectors v JOIN atomic_facts a ON a.fact_id = v.fact_id "
+        f"WHERE NOT ({backed}) LIMIT 1").fetchone()
+    if moved:
+        raise SplitStoreSwitchError(
+            "vectors of this store have been moved out of atomic_facts; the embedding switch must run on "
+            "fact_vectors, not on the inline columns")
+    rebind_triggers(conn)
+    return conn.execute(
+        f"DELETE FROM fact_vectors WHERE fact_id IN (SELECT a.fact_id FROM atomic_facts a WHERE {backed})"
+    ).rowcount
+
+
+__all__ = ["COLUMNS", "SplitStoreSwitchError", "after_inline_swap", "clear", "delete", "get",
+           "get_many", "has_table", "inline_columns", "iter_vectors", "put", "rebind_triggers"]

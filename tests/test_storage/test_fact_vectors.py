@@ -190,3 +190,36 @@ def test_the_real_runner_creates_the_table_and_triggers_and_mirrors_a_real_write
         assert _side(conn, "real") is None
     finally:
         conn.close()
+
+
+def _switchable() -> sqlite3.Connection:
+    conn = _db()
+    for c in ("embedding", "fisher_mean", "fisher_variance"):
+        conn.execute(f"ALTER TABLE atomic_facts ADD COLUMN {c}_next BLOB")
+    return conn
+
+
+def test_an_embedding_switch_leaves_no_stale_side_vector_and_keeps_the_triggers_live() -> None:
+    from superlocalmemory.storage import embedding_canonical_slots as slots
+
+    conn = _switchable()
+    conn.execute("INSERT INTO atomic_facts (fact_id, embedding, embedding_next) VALUES ('a', ?, ?)",
+                 (b"old-model", b"new-model"))
+    assert _side(conn, "a")[0] == b"old-model"
+    assert slots.swap(conn)
+    assert fact_vectors.get(conn, "a")["embedding"] == b"new-model"  # not the old model's vector
+    conn.execute("INSERT INTO atomic_facts (fact_id, embedding) VALUES ('b', ?)", (b"after",))
+    assert _side(conn, "b")[0] == b"after"  # the mirror still watches the live column
+
+
+def test_a_switch_on_a_split_store_is_refused_before_it_changes_anything() -> None:
+    from superlocalmemory.storage import embedding_canonical_slots as slots
+
+    conn = _switchable()
+    conn.execute("INSERT INTO atomic_facts (fact_id, embedding, embedding_next) VALUES ('m', ?, ?)",
+                 (b"e", b"n"))
+    conn.execute("UPDATE atomic_facts SET embedding = NULL WHERE fact_id = 'm'")  # what the move will do
+    with pytest.raises(fact_vectors.SplitStoreSwitchError):
+        fact_vectors.after_inline_swap(conn)
+    assert _side(conn, "m")[0] == b"e"  # nothing was dropped
+    del slots
