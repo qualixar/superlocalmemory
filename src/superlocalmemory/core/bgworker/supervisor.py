@@ -278,6 +278,7 @@ class Supervisor:
                 if self._state is State.BACKOFF and self._restart_at is not None else None,
                 "last_error": self._last_error,
                 "families": {name: stats.as_dict() for name, stats in self._stats.items()},
+                "writer": self._lanes.stats() if self._lanes is not None else None,
             }
 
     # ------------------------------------------------------------ control thread

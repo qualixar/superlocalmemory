@@ -1553,6 +1553,97 @@ def diagnostics_for_db(db: object) -> DiagnosticsConfig:
 
 
 # ---------------------------------------------------------------------------
+# Background worker (4.2.37): the one low-priority process for work that is not a live request
+# ---------------------------------------------------------------------------
+#
+# Where it is set, highest first: ``SLM_BACKGROUND_PROCESS=0|1`` in the environment, then the
+# ``background`` section of config.json, then the default: ON where the machine has 8 GB of RAM or
+# more and is not Windows, otherwise OFF (jobs then run on a thread inside the daemon, exactly as in
+# 4.2.36). Anything unreadable falls back to the next source; a typo never switches the process on.
+
+_BACKGROUND_ENV = "SLM_BACKGROUND_PROCESS"
+_BACKGROUND_MIN_RAM_GB = 8.0
+BACKGROUND_DEFAULT_MAX_RSS_MB = 1200
+_BACKGROUND_MIN_RSS_MB = 256
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+
+
+@dataclass(frozen=True)
+class BackgroundConfig:
+    """Whether the background process runs, how much memory it may hold, and which job families are on.
+
+    ``jobs`` holds only what was set explicitly (``background.jobs.<family>`` in config.json); a family
+    that is not named there follows its own default (``JobFamily.default_on``).
+    """
+
+    process: bool = False
+    max_rss_mb: int = BACKGROUND_DEFAULT_MAX_RSS_MB
+    jobs: Mapping[str, bool] = field(default_factory=dict)
+
+    def job_enabled(self, name: str) -> bool:
+        if name in self.jobs:
+            return bool(self.jobs[name])
+        try:
+            from superlocalmemory.core.bgworker import registry
+
+            registry.load_builtin()
+            return registry.get(name).default_on
+        except Exception:  # noqa: BLE001 - an unknown family is off
+            return False
+
+
+def _word_flag(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower() if value is not None else ""
+    if text in _TRUE_WORDS:
+        return True
+    return False if text in _FALSE_WORDS else None
+
+
+def _background_process_default() -> bool:
+    import sys
+
+    if sys.platform == "win32":
+        return False
+    try:
+        import psutil
+
+        return psutil.virtual_memory().total / 1024 ** 3 >= _BACKGROUND_MIN_RAM_GB
+    except Exception:  # noqa: BLE001 - RAM unknown: keep the 4.2.36 behaviour
+        return False
+
+
+def resolve_background(section: object, environ: Mapping[str, str] | None = None) -> BackgroundConfig:
+    """The environment, then ``section`` (the ``background`` object of config.json), then the default."""
+    env = os.environ if environ is None else environ
+    fields = section if isinstance(section, dict) else {}
+    process = _word_flag(env.get(_BACKGROUND_ENV))
+    if process is None:
+        process = _word_flag(fields.get("process"))
+    if process is None:
+        process = _background_process_default()
+    limit = _whole_number(fields.get("max_rss_mb"))
+    if limit is None or limit < _BACKGROUND_MIN_RSS_MB:  # a budget below this would drain the worker constantly
+        limit = BACKGROUND_DEFAULT_MAX_RSS_MB
+    jobs = fields.get("jobs")
+    explicit = {str(name): flag for name, raw in (jobs.items() if isinstance(jobs, dict) else ())
+                if (flag := _word_flag(raw)) is not None}
+    return BackgroundConfig(process=bool(process), max_rss_mb=limit, jobs=explicit)
+
+
+def load_background_config(base_dir: Path | str | None = None) -> BackgroundConfig:
+    """This store's background-worker settings. Never raises: unreadable means the defaults."""
+    try:
+        root = Path(base_dir) if base_dir is not None else _runtime_base_dir()
+        return resolve_background(_json_section(root / "config.json", "background"))
+    except Exception as exc:  # noqa: BLE001 - settings must never stop the daemon from starting
+        logger.warning("background config unreadable (%s); using the defaults", exc)
+        return resolve_background({})
+
+
+# ---------------------------------------------------------------------------
 # Health Config (v3.6.9 BUG-A)
 # ---------------------------------------------------------------------------
 
