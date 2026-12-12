@@ -169,8 +169,8 @@ def summary_record(base: dict[str, Any], object_type: str, object_id: str, fact_
 def edge_record(base: dict[str, Any], edge_id: str, ends: tuple[str, str],
                 operation_fact_ids: frozenset[str]) -> dict[str, Any] | None:
     """A graph edge touching one or both of the operation's facts."""
-    return _from_facts(base, "graph_edge", edge_id,
-                       tuple(value for value in ends if value in operation_fact_ids))
+    return _from_facts(base, object_type="graph_edge", object_id=edge_id, source_ids=tuple(
+        value for value in ends if value in operation_fact_ids))
 
 
 def lexical_record(base: dict[str, Any], fact_id: str,
