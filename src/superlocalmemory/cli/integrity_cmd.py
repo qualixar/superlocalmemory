@@ -153,6 +153,24 @@ def _via_daemon(body: dict) -> dict | None:
     return result
 
 
+def _undo_expired_message(db_path: Path, run_id: str) -> str:
+    """The refusal text when the run's undo copies were expired, else ""; read-only.
+
+    Checked here as well as in ``Repair.undo`` so the message and the exit code are the
+    same whether or not a running SLM would serve the undo."""
+    import sqlite3
+
+    from superlocalmemory.storage.integrity_receipts import expired_on
+
+    conn = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=30)
+    try:
+        day = expired_on(conn, run_id)
+    finally:
+        conn.close()
+    return (f"the undo copies of run {run_id} expired on {day[:10]}; restore a backup taken "
+            "before the repair instead. Nothing was changed.") if day else ""
+
+
 def cmd_db_repair(args: Namespace) -> int:
     import sqlite3
 
@@ -175,6 +193,10 @@ def cmd_db_repair(args: Namespace) -> int:
         return _fail("db repair", "WRONG_ROOT",
                      f"this would change {root}; pass --root {root} to confirm "
                      f"(got {args.root or 'no --root'}). Nothing was changed.", args.json)
+    if args.undo:
+        gone = _undo_expired_message(db_path, args.undo)
+        if gone:
+            return _fail("db repair", "UNDO_EXPIRED", gone, args.json)
     body = {"root": str(root), "undo_run_id": args.undo, "batch_size": args.batch_size,
             "pause_ms": args.pause_ms, "max_seconds": args.max_seconds}
     from superlocalmemory.cli.daemon import DaemonConflict
@@ -185,12 +207,15 @@ def cmd_db_repair(args: Namespace) -> int:
         code = "WRONG_ROOT" if "this SLM serves" in exc.detail else "BUSY"
         return _fail("db repair", code, exc.detail, args.json)
     if result is None:
-        from superlocalmemory.storage.integrity_repair import Limits, Repair
+        from superlocalmemory.storage.integrity_repair import Limits, Repair, UndoExpired
 
         repair = Repair(db_path, limits=Limits(args.batch_size, args.pause_ms / 1000.0,
                                                args.max_seconds))
-        result = ({"undone": args.undo, "restored": repair.undo(args.undo)} if args.undo
-                  else repair.apply())
+        try:
+            result = ({"undone": args.undo, "restored": repair.undo(args.undo)} if args.undo
+                      else repair.apply())
+        except UndoExpired as exc:
+            return _fail("db repair", "UNDO_EXPIRED", str(exc), args.json)
         result["ran_in"] = "this process (SLM is not running)"
     if args.undo:
         _emit("db repair", {"root": str(root), **result}, args.json,

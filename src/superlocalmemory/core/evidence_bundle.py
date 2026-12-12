@@ -249,8 +249,12 @@ def export_evidence_bundle(
 
     A store that keeps lineage for facts only (``standard``) does not store the
     lineage of its edges, summaries, scenes and lexical rows, so the export works
-    it out from the graph and the fact lineage; the bundle reads the same either
-    way.
+    it out from the graph and the fact lineage. What it derives is every such
+    object that touches an operation's facts *at export time*: a superset of what a
+    ``full`` store wrote at save time (an edge added later, or one that links a new
+    fact to an old one, is attributed too), minus objects pruned since. For a graph
+    that was complete before either capture the two exports are equal; over time
+    they are not, and the derived one is the larger.
     """
     from superlocalmemory.infra.private_files import make_private_dir
 

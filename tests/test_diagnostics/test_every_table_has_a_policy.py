@@ -25,7 +25,7 @@ from superlocalmemory.storage.retention_policy import (
 #: table -> where its real DDL lives (so the scan runs against the shipped shape).
 WRITTEN_BY_DIAGNOSTICS = (
     "derivation_lineage", "tool_events", "entity_link_repair_runs", "entity_link_repair_undo",
-    "integrity_repair_receipts", "integrity_repair_undo", "artifact_versions",
+    "entity_link_repair_touched", "integrity_repair_receipts", "integrity_repair_undo", "artifact_versions",
     "artifact_version_facts", "audit_chain",
 )
 
@@ -62,11 +62,14 @@ def test_a_table_the_packet_writes_but_nobody_registered_is_reported() -> None:
     assert undeclared_growing_tables(conn) == ["some_new_diagnostics_log"]
 
 
-def test_the_undo_snapshots_name_the_measurement_that_left_them_open() -> None:
-    for table in ("entity_link_repair_undo", "integrity_repair_undo"):
+def test_the_undo_snapshots_are_pruned_by_the_functions_that_expire_them() -> None:
+    expected = {"entity_link_repair_undo": "storage.entity_link_repair_apply.expire_undo",
+                "integrity_repair_undo": "storage.integrity_receipts.expire_undo"}
+    for table, function in expected.items():
         policy = REGISTERED_POLICIES[table]
-        assert policy.kind is RetentionKind.UNRESOLVED
-        assert any(ch.isdigit() for ch in policy.reason)
+        assert policy.kind is RetentionKind.EXTERNAL
+        assert policy.pruned_by == function
+        assert any(ch.isdigit() for ch in policy.reason)  # the measurement stays on record
 
 
 def test_the_audit_chain_is_never_pruned_by_age() -> None:

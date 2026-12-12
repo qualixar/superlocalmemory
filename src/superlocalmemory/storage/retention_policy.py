@@ -566,13 +566,27 @@ REGISTERED_POLICIES: dict[str, RetentionPolicy] = {
         ),
         RetentionPolicy(
             table="entity_link_repair_undo",
-            kind=RetentionKind.UNRESOLVED,
+            kind=RetentionKind.EXTERNAL,
+            pruned_by="storage.entity_link_repair_apply.expire_undo",
             reason=(
                 "Rollback snapshot of one past repair, ~25 KB a row: 6,026 rows, 150 MB "
-                "on the author's store, no expiry. It has no clock of its own (its run "
-                "has one), so a time rule needs a join the registry cannot express yet, "
-                "and where standard keeps it (a file under backups/undo, 14 days; full "
-                "keeps 90) is a decision still open."
+                "on the author's store, no expiry until 4.2.37. The maintenance cycle "
+                "now deletes a run's rows once the run is older than "
+                "diagnostics.undo_expiry_days (14 days at standard, 90 at full) and "
+                "marks the run, so undo refuses by name and points at the backup taken "
+                "before the repair. An undone run's ids are copied first, to "
+                "entity_link_repair_touched, because the next repair must not re-apply "
+                "what a person undid."
+            ),
+        ),
+        RetentionPolicy(
+            table="entity_link_repair_touched",
+            kind=RetentionKind.NONE,
+            reason=(
+                "Ids only (run, profile, item), bounded by the items of undone repairs, "
+                "which a person runs by hand. It outlives the undo rows on purpose: it "
+                "is the set of items a person undid, which a repair must not re-apply. "
+                "It carries profile_id, so erasing or deleting a profile removes it."
             ),
         ),
         RetentionPolicy(
@@ -587,12 +601,15 @@ REGISTERED_POLICIES: dict[str, RetentionPolicy] = {
         ),
         RetentionPolicy(
             table="integrity_repair_undo",
-            kind=RetentionKind.UNRESOLVED,
+            kind=RetentionKind.EXTERNAL,
+            pruned_by="storage.integrity_receipts.expire_undo",
             reason=(
                 "Row copies that undo an integrity repair: 12,246 rows, 28.7 MB on the "
-                "author's store, no expiry and no clock of its own (the run has one). "
-                "Same open question as the entity link undo: file with 14 days at "
-                "standard, 90 days at full, or in the store."
+                "author's store, no expiry until 4.2.37. The maintenance cycle now "
+                "deletes the copies of a finished, stopped, failed or undone run once it "
+                "ended more than diagnostics.undo_expiry_days ago (14 at standard, 90 "
+                "at full); a run still running is never touched, and the receipts stay. "
+                "Undo then refuses by name."
             ),
         ),
         RetentionPolicy(

@@ -48,7 +48,6 @@ class TestTheDefaultIsStandard:
     def test_standard_values_for_every_item(self, root) -> None:
         cfg = slm_config.load_diagnostics_config(root)
         assert cfg.tool_events_slim_days == 30
-        assert cfg.undo_storage == "file"
         assert cfg.undo_expiry_days == 14
         assert cfg.audit_scope == "security"
         assert cfg.log_level == "WARNING"
@@ -63,7 +62,6 @@ class TestFullRestoresTodaysBehaviour:
         assert cfg.level == "full"
         assert cfg.lineage_scope == "all"
         assert cfg.tool_events_slim_days == 0  # 0 = never empty a row
-        assert cfg.undo_storage == "db"
         assert cfg.undo_expiry_days == 90
         assert cfg.audit_scope == "all"
         assert cfg.log_level == "INFO"

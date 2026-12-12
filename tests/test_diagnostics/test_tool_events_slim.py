@@ -314,6 +314,105 @@ class TestHowItRuns:
         assert [tuple(r) for r in _rows(many)] == [tuple(r) for r in _rows(one)]
         assert opened["n"] > 5
 
+    def test_a_chunk_that_never_advances_ends_the_run(self) -> None:
+        """A connection that answers every chunk query with the same id (a mock, a
+        broken cursor) must not loop forever: the last id has to move forward."""
+        import threading
+        from unittest.mock import MagicMock
+
+        conn = MagicMock()
+        conn.execute.return_value.fetchone.return_value = (1,)
+        conn.execute.return_value.fetchall.return_value = [(1, 1)]
+        conn.execute.return_value.__iter__.return_value = iter(())
+
+        @contextmanager
+        def opener():
+            yield conn
+
+        out: dict = {}
+
+        def run() -> None:
+            out["changed"] = slim_tool_events(opener, slim_days=30)
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive(), "slim_tool_events never returned"
+        assert out["changed"] <= 1
+
+    def test_the_scheduler_with_a_spec_only_db_returns(self) -> None:
+        """The shape that hung ``test_run_calls_compile_core_blocks``: a
+        ``MagicMock(spec=DatabaseManager)`` whose every call answers truthy."""
+        import threading
+        from unittest.mock import MagicMock
+
+        from superlocalmemory.storage.database import DatabaseManager
+        from superlocalmemory.storage.tool_events_slim import slim_tool_events_for_db
+
+        db = MagicMock(spec=DatabaseManager)
+        def run() -> None:
+            try:  # the scheduler records a failed step; here only "it returned" matters
+                slim_tool_events_for_db(db)
+            except Exception:  # noqa: BLE001
+                pass
+
+        worker = threading.Thread(target=run, daemon=True)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive(), "slim_tool_events_for_db never returned"
+
+    def test_the_window_scan_runs_on_the_reader_not_the_writer(self, tmp_path) -> None:
+        """F5-3: the whole-table window query must not run under the writer lock."""
+        path = _build(tmp_path / "a.db")
+        writer_sql: list[str] = []
+        reader_sql: list[str] = []
+        inner = _factory(path)
+
+        def tracing(log):
+            @contextmanager
+            def opener():
+                with inner() as conn:
+                    conn.set_trace_callback(log.append)
+                    yield conn
+            return opener
+
+        changed = slim_tool_events(tracing(writer_sql), slim_days=30,
+                                   open_reader=tracing(reader_sql))
+        assert changed > 0
+        assert any("PARTITION BY" in sql for sql in reader_sql)
+        assert not any("PARTITION BY" in sql for sql in writer_sql)
+        assert any(sql.lstrip().upper().startswith("UPDATE") for sql in writer_sql)
+
+    def test_the_writer_opens_only_for_a_batch_with_something_to_change(self, tmp_path) -> None:
+        """F5-4: a re-run (or a store with nothing old) must not open, so not commit,
+        and so not bump the write generation that invalidates the recall cache."""
+        path = _build(tmp_path / "a.db")
+        entered = {"n": 0}
+        inner = _factory(path)
+
+        @contextmanager
+        def counting():
+            entered["n"] += 1
+            with inner() as conn:
+                yield conn
+
+        assert slim_tool_events(counting, slim_days=30, open_reader=inner) > 0
+        first = entered["n"]
+        assert first >= 1
+        assert slim_tool_events(counting, slim_days=30, open_reader=inner) == 0
+        assert entered["n"] == first
+
+    def test_a_rerun_through_the_store_does_not_bump_the_write_generation(
+            self, tmp_path, monkeypatch) -> None:
+        from superlocalmemory.storage import write_generation
+        from superlocalmemory.storage.tool_events_slim import slim_tool_events_for_db
+
+        db = TestTheMaintenanceCycleRunsIt()._store(tmp_path, monkeypatch, "standard")
+        assert slim_tool_events_for_db(db) > 0
+        settled = write_generation.current()
+        assert slim_tool_events_for_db(db) == 0
+        assert write_generation.current() == settled
+
     def test_a_missing_table_is_a_no_op(self, tmp_path) -> None:
         path = tmp_path / "empty.db"
         sqlite3.connect(path).close()

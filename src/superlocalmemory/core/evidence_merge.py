@@ -37,6 +37,7 @@ from typing import Any
 
 from superlocalmemory.core.evidence_bundle import (
     _TABLES,
+    _fact_scope,
     _load_jsonl,
     _table_columns,
     _table_exists,
@@ -138,7 +139,11 @@ def _apply(
     added: dict[str, int] = {}
     kept: dict[str, int] = {}
     new_facts: list[str] = []
+    facts_only = _fact_scope(db)
     for table, key, rows in plan:
+        if facts_only and table == "derivation_lineage":
+            # A standard store derives the rest on demand; same rule as the import.
+            rows = [row for row in rows if row.get("object_type") == "fact"]
         columns = _table_columns(db, table)
         unique_keys = _unique_keys(db, table)
         added[table] = kept[table] = 0

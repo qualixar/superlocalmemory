@@ -16,6 +16,7 @@ import base64
 import json
 import sqlite3
 import time
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 DDL = """
@@ -127,5 +128,62 @@ def restore_rows(conn: sqlite3.Connection, run_id: str) -> dict[str, int]:
     return restored
 
 
-__all__ = ["ensure_tables", "finish_run", "keep_row", "receipt", "restore_rows", "row_json",
-           "start_run"]
+#: A run in one of these states is over; a ``running`` one may still be repaired or undone.
+_OVER = ("finished", "stopped", "failed", "undone")
+
+
+def expired_on(conn: sqlite3.Connection, run_id: str) -> str | None:
+    """The ISO day the undo copies of ``run_id`` were deleted, or None."""
+    try:
+        row = conn.execute("SELECT json_extract(summary_json, '$.undo_expired_at') "
+                           "FROM integrity_repair_runs WHERE run_id = ?", (run_id,)).fetchone()
+    except sqlite3.OperationalError:  # no such table: no repair was ever run here
+        return None
+    return row[0] if row and row[0] else None
+
+
+def expire_undo(conn: sqlite3.Connection, older_than_days: int, *,
+                now: datetime | None = None) -> int:
+    """Delete the undo copies of runs that ended more than ``older_than_days`` ago.
+
+    Returns rows deleted. A run still ``running`` is never touched, however old.
+    Receipts stay (they say what happened; they are not a snapshot). The run's
+    summary records ``undo_expired_at``, so ``Repair.undo`` can refuse by name
+    instead of marking a run undone with nothing restored. 0 or less = never.
+    """
+    if older_than_days <= 0:
+        return 0
+    have = {r[0] for r in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+        "('integrity_repair_runs', 'integrity_repair_undo')")}
+    if have != {"integrity_repair_runs", "integrity_repair_undo"}:
+        return 0
+    moment = now or datetime.now(UTC)
+    cutoff = (moment - timedelta(days=int(older_than_days))).timestamp()
+    marks = ",".join("?" * len(_OVER))
+    runs = [r[0] for r in conn.execute(
+        f"SELECT r.run_id FROM integrity_repair_runs r WHERE r.status IN ({marks}) "  # noqa: S608
+        "AND r.finished_at IS NOT NULL AND r.finished_at < ? AND EXISTS "
+        "(SELECT 1 FROM integrity_repair_undo u WHERE u.run_id = r.run_id)",
+        (*_OVER, cutoff))]
+    deleted = 0
+    for run_id in runs:
+        conn.execute("SAVEPOINT undo_expiry")
+        try:
+            deleted += conn.execute("DELETE FROM integrity_repair_undo WHERE run_id = ?",
+                                    (run_id,)).rowcount
+            conn.execute(
+                "UPDATE integrity_repair_runs SET summary_json = json_set(summary_json, "
+                "'$.undo_expired_at', ?) WHERE run_id = ? AND "
+                "json_extract(summary_json, '$.undo_expired_at') IS NULL",
+                (moment.isoformat(), run_id))
+        except BaseException:
+            conn.execute("ROLLBACK TO undo_expiry")
+            conn.execute("RELEASE undo_expiry")
+            raise
+        conn.execute("RELEASE undo_expiry")
+    return deleted
+
+
+__all__ = ["ensure_tables", "expire_undo", "expired_on", "finish_run", "keep_row", "receipt",
+           "restore_rows", "row_json", "start_run"]

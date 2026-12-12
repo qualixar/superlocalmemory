@@ -1407,8 +1407,8 @@ class DiagnosticsConfig:
     lineage_scope: str = "fact"
     #: Days after which a tool event's long text is emptied; 0 = never.
     tool_events_slim_days: int = 30
-    #: ``file``: repair undo snapshots under ``backups/undo/``. ``db``: in memory.db.
-    undo_storage: str = "file"
+    #: Days after which a repair's undo rows are deleted (they stay in memory.db until
+    #: then; the backup taken before the repair is the way back afterwards); 0 = never.
     undo_expiry_days: int = 14
     #: ``security``: erasure, delete, permission change, export. ``all``: everything.
     audit_scope: str = "security"
@@ -1426,7 +1426,7 @@ _DIAGNOSTICS_PRESETS: dict[str, DiagnosticsConfig] = {
     "standard": DiagnosticsConfig(),
     "full": DiagnosticsConfig(
         level="full", lineage_scope="all", tool_events_slim_days=0,
-        undo_storage="db", undo_expiry_days=90,
+        undo_expiry_days=90,
         audit_scope="all", log_level="INFO", log_health_line="always", log_cap_mb=0,
     ),
 }
@@ -1454,7 +1454,6 @@ def _whole_number(value: object) -> int | None:
 _DIAGNOSTICS_ITEMS = {
     "lineage_scope": _choice("fact", "all"),
     "tool_events_slim_days": _whole_number,
-    "undo_storage": _choice("file", "db"),
     "undo_expiry_days": _whole_number,
     "audit_scope": _choice("security", "all"),
     "log_level": _choice(*_LOG_LEVELS),
