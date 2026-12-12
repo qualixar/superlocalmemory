@@ -58,42 +58,42 @@ def layout(conn: Any) -> str:
     return "mixed"
 
 
-def _inline_twins_staged(conn: Any) -> bool:
-    twins = [next_name(c) for c in CANONICAL if next_name(c) in _columns(conn)]
-    if not twins:
-        return False
-    staged = " OR ".join(f"{t} IS NOT NULL" for t in twins)
-    return conn.execute(f"SELECT 1 FROM atomic_facts WHERE {staged} LIMIT 1").fetchone() is not None
-
-
 def _where(conn: Any) -> str:
-    """The table the live columns and twins are in right now.
+    """The table a switch stages and swaps in: ``fact_vectors`` whenever the store has it (M086).
 
-    On a split store anything saved or updated since the move holds its vector inline until the mover takes
-    it. That is a vector waiting to move, not a second layout: the switch stays on the side table and takes
-    the waiting ones across before it renames anything (:func:`_settle`). Only a store whose twins were
-    staged inline and then found half-moved is refused.
+    It is decided by the schema, never by where the rows happen to be. Deciding from the data flipped the
+    answer mid-switch when the facts already moved were erased, and the job went live with its new index
+    while a surviving fact kept the old model's vector. Vectors still inline are taken across first
+    (:func:`_settle`).
     """
-    kind = layout(conn)
-    if kind == "mixed":
-        if _inline_twins_staged(conn):
-            raise _fv.SplitStoreSwitchError(
-                "vectors are still being moved into their own table; try the switch again in a few minutes")
-        return "fact_vectors"
-    return "fact_vectors" if kind == "side" else "atomic_facts"
+    return "fact_vectors" if _fv.has_table(conn) else "atomic_facts"
 
 
 def _settle(conn: Any) -> None:
-    """Move every vector still waiting inline to the side table. Caller holds the write transaction."""
+    """Take every vector still inline to the side table. Caller holds the write transaction."""
     from superlocalmemory.storage import fact_vectors_move as mv
 
-    if _where(conn) != "fact_vectors" or layout(conn) == "side":
+    if _where(conn) != "fact_vectors":
+        return
+    present = _columns(conn)
+    live = [c for c in CANONICAL if c in present]
+    twins = [next_name(c) for c in CANONICAL if next_name(c) in present]
+    waiting = " OR ".join(f"{c} IS NOT NULL" for c in (*live, *twins))
+    if not waiting or conn.execute(f"SELECT 1 FROM atomic_facts WHERE {waiting} LIMIT 1").fetchone() is None:
         return
     root = mv._data_root(conn)
     if root is not None and mv.held(root):
         raise _fv.SplitStoreSwitchError(
             "the vectors are being put back for a downgrade; finish that (or cancel it) before a model switch")
     mv.ensure_guards(conn)
+    if twins:  # staged inline by an older version's switch that had not finished
+        staged = " OR ".join(f"{t} IS NOT NULL" for t in twins)
+        conn.execute(
+            f"INSERT INTO fact_vectors (fact_id, profile_id, {', '.join(twins)}) "
+            f"SELECT fact_id, profile_id, {', '.join(twins)} FROM atomic_facts WHERE {staged} "
+            "ON CONFLICT(fact_id) DO UPDATE SET "
+            + ", ".join(f"{t} = COALESCE(excluded.{t}, fact_vectors.{t})" for t in twins))
+        conn.execute(f"UPDATE atomic_facts SET {', '.join(f'{t} = NULL' for t in twins)} WHERE {staged}")
     cursor = ""
     while True:
         result = mv.move_chunk(conn, after=cursor, for_switch=True)
@@ -200,6 +200,8 @@ def swap(conn: Any) -> list[str]:
         conn.execute(f"ALTER TABLE {table} RENAME COLUMN {twin} TO {column}")
         conn.execute(f"ALTER TABLE {table} RENAME COLUMN {column}{_SWAP_SUFFIX} TO {twin}")
         swapped.append(column)
+    if table == "fact_vectors" and len(swapped) != len(CANONICAL):
+        raise _fv.SplitStoreSwitchError(f"only {swapped} of the vector columns could be swapped; nothing changed")
     _recreate_vector_trigger(conn)
     _rebind_hub_baseline_trigger(conn)
     if table == "fact_vectors":

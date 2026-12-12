@@ -245,3 +245,57 @@ def test_the_move_stands_down_while_a_model_switch_is_running(store, monkeypatch
         assert mv.status(conn)["inline"] == N
     finally:
         conn.close()
+
+
+class _SavesAndErasesDuringTheBulkPass(_SavesDuringTheSwitch):
+    """Saves a memory once staging has started, then erases every memory that had already been moved."""
+
+    def __init__(self, db_path) -> None:
+        super().__init__(db_path)
+        self.calls = 0
+
+    def _save_one(self) -> None:
+        self.calls += 1
+        if self.calls < 2 or self.saved:  # the first call is the probe, before anything is staged
+            return
+        super()._save_one()
+        conn = _open(self.db_path)
+        try:
+            conn.execute("DELETE FROM atomic_facts WHERE fact_id <> 'saved-mid-switch'")
+        finally:
+            conn.close()
+
+
+def test_erasing_the_moved_memories_mid_switch_leaves_no_old_vector_live(split_store, monkeypatch) -> None:
+    root, db_path = split_store
+    embedder = _SavesAndErasesDuringTheBulkPass(db_path)
+    view = _run(root, db_path, {"new-model": embedder}, monkeypatch)
+    assert embedder.saved
+    conn = _open(db_path)
+    try:
+        got = fact_vectors.get_many(conn, ["saved-mid-switch"], ["embedding"])["saved-mid-switch"]
+        if view["state"] == "activated":
+            assert len(got["embedding"]) == 16, "the live index is the new model's, so the fact must be too"
+        else:
+            assert len(got["embedding"]) == 32, "a job that did not finish leaves the old vector in place"
+        assert view["state"] == "activated", view
+    finally:
+        conn.close()
+
+
+def test_twins_an_older_version_staged_inline_are_carried_to_the_side(store) -> None:  # noqa: F811
+    _root, db_path = store
+    conn = _open(db_path)
+    try:
+        M086.apply(conn)
+        for column in ("embedding_next",):
+            have = {r[1] for r in conn.execute("PRAGMA table_info(atomic_facts)")}
+            if column not in have:
+                conn.execute(f"ALTER TABLE atomic_facts ADD COLUMN {column} BLOB")
+        conn.execute("UPDATE atomic_facts SET embedding_next = ? WHERE fact_id = 'f001'", (b"\x07" * 16,))
+        slots.ensure_next_columns(conn)
+        row = conn.execute("SELECT embedding_next FROM fact_vectors WHERE fact_id = 'f001'").fetchone()
+        assert row[0] == b"\x07" * 16
+        assert conn.execute("SELECT count(*) FROM atomic_facts WHERE embedding_next IS NOT NULL").fetchone()[0] == 0
+    finally:
+        conn.close()
