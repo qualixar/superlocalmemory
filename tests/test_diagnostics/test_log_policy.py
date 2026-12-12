@@ -146,7 +146,9 @@ class TestTheLogsFolderCap:
 
     def test_the_cap_is_total_across_files(self, tmp_path) -> None:
         for index in range(6):
-            _make(tmp_path, f"w{index}.log", 12 * MB, age=index)
+            _make(tmp_path, ("daemon.log", "daemon-error.log", "daemon.json.log",
+                             "plugin-hooks.log", "hook-perf.log", "topic-shift.log")[index],
+                  12 * MB, age=index)
         log_policy.enforce_log_cap(tmp_path, STANDARD)
         assert _total(tmp_path) <= 50 * MB
 
@@ -164,3 +166,84 @@ class TestTheLogsFolderCap:
         _make(tmp_path, "daemon.log", 60 * MB)
         log_policy.enforce_log_cap(tmp_path, STANDARD)
         assert (tmp_path / "sub" / "keep.log").exists()
+
+
+class TestOnlyLogsSlmOwnsAreTouched:
+    """F4-2: the folder also holds state and an audit trail; a cap must not cut them."""
+
+    CAP_1 = resolve_diagnostics({"log_cap_mb": 1})
+    FOREIGN = ("restart-last.json", "mode-audit.log", "backup-recovery.log", "notes.log",
+               "daemon.json", "daemon.log.bak", "mode-audit.log.1", "x.0.gz", "other.json.1.gz")
+
+    def test_foreign_files_stay_byte_identical_at_a_one_megabyte_cap(self, tmp_path) -> None:
+        for name in self.FOREIGN:
+            (tmp_path / name).write_bytes((b"keep-this-line\n" * (10 * MB // 15 + 1))[:10 * MB])
+        before = {n: (tmp_path / n).read_bytes() for n in self.FOREIGN}
+        mtimes = {n: (tmp_path / n).stat().st_mtime_ns for n in self.FOREIGN}
+        _make(tmp_path, "daemon.log", 5 * MB)
+        log_policy.enforce_log_cap(tmp_path, self.CAP_1)
+        assert {n: (tmp_path / n).read_bytes() for n in self.FOREIGN} == before
+        assert {n: (tmp_path / n).stat().st_mtime_ns for n in self.FOREIGN} == mtimes
+        assert (tmp_path / "daemon.log").stat().st_size < 1 * MB
+
+    def test_foreign_files_do_not_count_toward_the_cap(self, tmp_path) -> None:
+        _make(tmp_path, "restart-last.json", 70 * MB)
+        _make(tmp_path, "daemon.log", 10 * MB)
+        assert log_policy.enforce_log_cap(tmp_path, STANDARD) == 0
+        assert (tmp_path / "daemon.log").stat().st_size == 10 * MB
+
+    @pytest.mark.parametrize("name", [
+        "daemon.log.1", "daemon.log.3.gz", "daemon-error.log.2", "daemon.json.log.5",
+        "plugin-hooks.log.1", "hook-perf.log.1", "topic-shift.log.2.gz"])
+    def test_a_rotated_copy_of_an_owned_log_goes_first(self, tmp_path, name) -> None:
+        _make(tmp_path, "daemon.log", 30 * MB)
+        _make(tmp_path, name, 30 * MB, age=500)
+        log_policy.enforce_log_cap(tmp_path, STANDARD)
+        assert not (tmp_path / name).exists()
+        assert (tmp_path / "daemon.log").stat().st_size == 30 * MB
+
+    def test_a_json_file_is_never_cut_even_when_it_looks_like_a_log(self, tmp_path) -> None:
+        state = tmp_path / "restart-last.json"
+        state.write_bytes(b'{"pid": 1, "pad": "' + b"x" * (60 * MB) + b'"}')
+        before = state.read_bytes()
+        log_policy.enforce_log_cap(tmp_path, STANDARD)
+        assert state.read_bytes() == before
+
+
+class TestTheThreadDump:
+    """F6-2: the profiler appends a full dump per sample to ``thread-dump.log``, which sits
+    beside the logs folder, so the folder cap alone never bounded it."""
+
+    def test_a_huge_dump_beside_the_logs_folder_keeps_its_newest_bytes(self, tmp_path) -> None:
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        dump = tmp_path / "thread-dump.log"
+        dump.write_bytes(b"Thread 0x1 (most recent call first)\n" * (70 * MB // 36)
+                         + b"LAST SAMPLE\n")
+        assert log_policy.enforce_log_cap(logs, STANDARD) > 20 * MB
+        assert 1 * MB < dump.stat().st_size <= 50 * MB
+        assert dump.read_bytes().endswith(b"LAST SAMPLE\n")
+
+    def test_the_dump_counts_with_the_logs(self, tmp_path) -> None:
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        _make(logs, "daemon.log.1", 30 * MB, age=100)
+        _make(logs, "daemon.log", 10 * MB)
+        _make(tmp_path, "thread-dump.log", 30 * MB)
+        log_policy.enforce_log_cap(logs, STANDARD)
+        assert not (logs / "daemon.log.1").exists()  # 70 MB in all: the oldest copy goes
+
+    def test_an_archived_dump_and_a_dump_beside_another_folder_are_left_alone(
+            self, tmp_path) -> None:
+        logs = tmp_path / "logs"
+        logs.mkdir()
+        _make(tmp_path, "thread-dump-hang-20261007.log", 80 * MB)
+        _make(logs, "daemon.log", 1 * MB)
+        log_policy.enforce_log_cap(logs, STANDARD)
+        assert (tmp_path / "thread-dump-hang-20261007.log").stat().st_size == 80 * MB
+        other = tmp_path / "elsewhere"
+        other.mkdir()
+        _make(other, "daemon.log", 1 * MB)
+        _make(tmp_path, "thread-dump.log", 80 * MB)
+        log_policy.enforce_log_cap(other, STANDARD)
+        assert (tmp_path / "thread-dump.log").stat().st_size == 80 * MB

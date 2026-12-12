@@ -5,7 +5,8 @@
 
 ``standard`` (the default): WARNING and above, the 15-second health line only
 when something changed, the HTTP client's per-request lines at WARNING, and a
-50 MB cap over the whole logs folder. ``full``: INFO as in 4.2.36, rotation only.
+50 MB cap over the logs SLM owns (never state or audit files that share the folder).
+``full``: INFO as in 4.2.36, rotation only.
 
 This module only decides and trims. The daemon's start-up and the health
 monitor call it (``server/unified_daemon.py`` for the root level, the third-party
@@ -92,11 +93,30 @@ class HealthLineGate:
         return True
 
 
-_ROTATED = re.compile(r"\.log\.\d+(\.gz)?$|\.\d+\.gz$")
+#: The logs SLM itself writes (daemon, its JSON log, the hooks) and their rotated copies
+#: ``.N`` or ``.N.gz``. The folder also holds files that are state or an audit trail
+#: (``restart-last.json``, ``mode-audit.log``, ``backup-recovery.log``): cutting those
+#: corrupts or erases a record, so nothing outside this pattern is ever touched.
+_OWNED = re.compile(
+    r"^(?:daemon|daemon-error|daemon\.json|plugin-hooks|hook-perf|topic-shift)"
+    r"\.log(?P<rotated>\.\d+(?:\.gz)?)?$")
+
+#: The all-thread dump the daemon appends to on SIGUSR1; it sits beside the logs folder.
+_THREAD_DUMP = "thread-dump.log"
 
 
-def _files(folder: Path) -> list[Path]:
-    return [p for p in folder.iterdir() if p.is_file() and not p.is_symlink()]
+def _owned(folder: Path) -> list[tuple[Path, bool]]:
+    """``(path, is_rotated_copy)`` for every log SLM owns in ``folder``."""
+    found: list[tuple[Path, bool]] = []
+    for path in folder.iterdir():
+        match = _OWNED.match(path.name)
+        if match and path.is_file() and not path.is_symlink():
+            found.append((path, bool(match.group("rotated"))))
+    if folder.name == "logs":  # the daemon's own folder: its thread dump is one level up
+        dump = folder.parent / _THREAD_DUMP
+        if dump.is_file() and not dump.is_symlink():
+            found.append((dump, False))
+    return found
 
 
 def _keep_tail(path: Path, keep: int) -> int:
@@ -121,12 +141,14 @@ def _keep_tail(path: Path, keep: int) -> int:
 
 
 def enforce_log_cap(log_dir: Path | str, cfg: DiagnosticsConfig) -> int:
-    """Bring the logs folder under ``cfg.log_cap_mb``; returns the bytes freed.
+    """Bring the logs SLM owns under ``cfg.log_cap_mb``; returns the bytes freed.
 
-    Oldest rotated copies are removed first; if the live logs alone are still over
-    the cap, each is cut to its newest bytes, an equal share of 80 % of the cap
-    (so the next start does not trim again at once). 0 = no cap. Never raises: a
-    log that cannot be trimmed stays as it is.
+    Only the allow-listed logs count and only they are touched (see ``_OWNED``);
+    in the daemon's ``logs`` folder that includes the thread dump beside it. Oldest
+    rotated copies are removed first; if the live logs alone are still over the cap,
+    each is cut to its newest bytes, an equal share of 80 % of the cap (so the next
+    start does not trim again at once). 0 = no cap. Never raises: a log that cannot
+    be trimmed stays as it is.
     """
     cap = int(cfg.log_cap_mb) * 1024 * 1024
     folder = Path(log_dir)
@@ -134,13 +156,12 @@ def enforce_log_cap(log_dir: Path | str, cfg: DiagnosticsConfig) -> int:
         return 0
     freed = 0
     try:
-        files = _files(folder)
-        total = sum(p.stat().st_size for p in files)
+        owned = _owned(folder)
+        total = sum(p.stat().st_size for p, _ in owned)
         if total <= cap:
             return 0
-        rotated = sorted((p for p in files if _ROTATED.search(p.name)),
-                         key=lambda p: p.stat().st_mtime)
-        for path in rotated:
+        for path in sorted((p for p, rotated in owned if rotated),
+                           key=lambda p: p.stat().st_mtime):
             if total <= cap:
                 break
             size = path.stat().st_size
@@ -148,7 +169,7 @@ def enforce_log_cap(log_dir: Path | str, cfg: DiagnosticsConfig) -> int:
             total -= size
             freed += size
         if total > cap:
-            live = [p for p in _files(folder) if p.exists()]
+            live = [p for p, rotated in owned if not rotated and p.exists()]
             share = int(cap * 0.8) // max(1, len(live))
             for path in live:
                 freed += _keep_tail(path, share)
