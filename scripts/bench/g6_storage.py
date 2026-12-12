@@ -70,6 +70,9 @@ def fingerprint(db: Path, columns: list[str]) -> dict[str, tuple[int, str]]:
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     side = conn.execute("SELECT 1 FROM sqlite_master WHERE name='fact_vectors'").fetchone()
     out = {
+        "memories": digest(conn, "SELECT memory_id,profile_id,content FROM memories ORDER BY memory_id"),
+        "operations": digest(conn, "SELECT operation_id,profile_id,raw_content FROM ingestion_operations "
+                                   "ORDER BY operation_id"),
         "facts": digest(conn, f"SELECT {','.join(columns)} FROM atomic_facts ORDER BY fact_id"),
         "edges": digest(conn, "SELECT edge_id,profile_id,source_id,target_id,edge_type,weight FROM graph_edges "
                               "ORDER BY edge_id"),
@@ -113,6 +116,10 @@ def losses(diff: dict) -> list[str]:
         changed = sorted(set(part["changed_columns"]) - BOOKKEEPING)
         if changed:
             found.append(f"{name} changed in {changed}")
+    for name in ("memories", "operations"):  # what the person actually saved
+        part = diff[name]
+        if part["removed"] or part["changed"]:
+            found.append(f"saved {name}: {part['removed']} removed, {part['changed']} altered")
     if diff["embedding"]["changed"]:
         found.append(f"{diff['embedding']['changed']} vector(s) changed")
     return found
@@ -143,6 +150,13 @@ def row_diff(source: Path, after: Path, columns: list[str]) -> dict:
         out[name] = {"added": added[0], "removed": removed[0], "changed_columns": changed,
                      "example_added": added[1], "example_removed": removed[1]}
     join = "LEFT JOIN main.fact_vectors v ON v.fact_id=m.fact_id" if "v." in vector else ""
+    for name, table, key, text in (("memories", "memories", "memory_id", "content"),
+                                   ("operations", "ingestion_operations", "operation_id", "raw_content")):
+        out[name] = {
+            "removed": conn.execute(f"SELECT count(*) FROM s.{table} o WHERE NOT EXISTS "
+                                    f"(SELECT 1 FROM main.{table} m WHERE m.{key}=o.{key})").fetchone()[0],
+            "changed": conn.execute(f"SELECT count(*) FROM main.{table} m JOIN s.{table} o USING ({key}) "
+                                    f"WHERE m.{text} IS NOT o.{text}").fetchone()[0]}
     out["embedding"] = {"changed": conn.execute(
         f"SELECT count(*) FROM main.atomic_facts m {join} JOIN s.atomic_facts o ON o.fact_id=m.fact_id "
         f"WHERE o.embedding IS NOT NULL AND {vector} IS NOT o.embedding").fetchone()[0], "added": conn.execute(
