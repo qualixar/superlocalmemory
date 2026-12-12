@@ -179,7 +179,7 @@ def existing(args: argparse.Namespace) -> int:
     stop(open_once("branch", root, home, args.port, workdir / "existing-daemon.log"))
 
     from superlocalmemory.core import lineage_cleanup
-    from superlocalmemory.storage import compaction, fact_vectors_move
+    from superlocalmemory.storage import fact_vectors_move
     from superlocalmemory.storage.database import DatabaseManager
 
     os.environ["SLM_DATA_DIR"] = str(root)
@@ -194,14 +194,22 @@ def existing(args: argparse.Namespace) -> int:
     cleaned_s = round(time.monotonic() - started, 1)
     slimmed, expired = existing_store_steps(db)
     del db
-    vacuum = compaction.full_vacuum(root / "memory.db")
+    # As a person runs it: the real command, in its own process (this one still holds connections).
+    started = time.monotonic()
+    done = subprocess.run([sys.executable, "-m", "superlocalmemory.cli.main", "db", "vacuum", "--yes"],
+                          env={**os.environ, "SLM_DATA_DIR": str(root), "HOME": str(home),
+                               "SLM_DAEMON_PORT": str(args.port), "SLM_SKIP_LAYA": "1"},
+                          capture_output=True, text=True, timeout=900)
+    if done.returncode != 0:
+        raise SystemExit(f"slm db vacuum failed: {done.stderr.strip()[-600:]}")
+    vacuum_s = round(time.monotonic() - started, 1)
     after_bytes = size_of(root / "memory.db")
     after = fingerprint(root / "memory.db", columns)
     report = {
         "bytes_before": before_bytes, "bytes_after": after_bytes,
         "saved_mb": round((before_bytes - after_bytes) / 1048576),
         "vector_move_s": moved_s, "lineage_cleanup_s": cleaned_s, "lineage_rows_removed": cleaned.deleted,
-        "vacuum_s": vacuum.seconds, "counts": {k: v[0] for k, v in after.items()},
+        "vacuum_s": vacuum_s, "counts": {k: v[0] for k, v in after.items()},
         "tool_events_slimmed": slimmed, "undo_rows_expired": expired,
         "different": sorted(k for k in before if before[k] != after[k]),
     }

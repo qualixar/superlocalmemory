@@ -182,8 +182,9 @@ def _take_the_store(conn: sqlite3.Connection) -> None:
         conn.execute("BEGIN IMMEDIATE")
         conn.execute("COMMIT")
     except sqlite3.OperationalError as exc:
-        raise CompactionError("the store is open in SuperLocalMemory or another program; stop it and run this "
-                              "again. Nothing was changed.") from exc
+        raise CompactionError("the store is open in SuperLocalMemory or another program. Stop it, close the "
+                              "editors and agents that use it (their SLM connection keeps the file open), and "
+                              "run this again. Nothing was changed.") from exc
 
 
 def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None) -> VacuumResult:
