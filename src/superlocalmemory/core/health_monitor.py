@@ -125,17 +125,40 @@ def setup_structured_logging(log_dir: Path | None = None) -> None:
     _json_logger.addHandler(handler)
 
 
+def _diagnostics():
+    """This store's diagnostics settings, or None when they cannot be read (then everything is logged)."""
+    try:
+        from superlocalmemory.core.config import load_diagnostics_config
+
+        return load_diagnostics_config()
+    except Exception:  # noqa: BLE001 - bookkeeping settings must never stop the monitor
+        return None
+
+
 def log_structured(**fields) -> None:
     """Emit a structured JSON log entry.
 
     Always includes: timestamp, level. Caller provides the rest.
     Example fields: worker_pid, memory_rss_mb, operation, latency_ms, message.
+
+    At ``diagnostics.level=standard`` entries below WARNING are dropped, except one the caller has
+    already decided to write (``_gated=True``: the health line, see ``log_policy.HealthLineGate``).
+    ``full`` writes everything, as 4.2.36 did.
     """
     if _json_logger is None:
         return
+    gated = fields.pop("_gated", False)
+    level = fields.pop("level", "info")
+    if not gated:
+        cfg = _diagnostics()
+        if cfg is not None:
+            from superlocalmemory.infra import log_policy
+
+            if not log_policy.structured_entry_passes(level, cfg):
+                return
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "level": fields.pop("level", "info"),
+        "level": level,
         **fields,
     }
     try:
@@ -335,6 +358,35 @@ class HealthMonitor:
             return target
         return None
 
+    def _health_line_due(self, daemon_rss_mb: float, total_rss_mb: float, workers: list[dict]) -> bool:
+        """Whether this check's health line is written (``log_policy.HealthLineGate``)."""
+        cfg = _diagnostics()
+        if cfg is None:
+            return True
+        gate = getattr(self, "_health_gate", None)
+        if gate is None or getattr(self, "_health_gate_mode", None) != cfg.log_health_line:
+            from superlocalmemory.infra import log_policy
+
+            gate = self._health_gate = log_policy.HealthLineGate(cfg)
+            self._health_gate_mode = cfg.log_health_line
+        return gate.should_emit(memory_rss_mb=daemon_rss_mb, total_rss_mb=total_rss_mb,
+                                worker_pids=[w["pid"] for w in workers])
+
+    def _housekeeping(self) -> None:
+        """About once an hour: quiet the HTTP client libraries and enforce the log-size cap."""
+        self._checks_run = getattr(self, "_checks_run", 0) + 1
+        if self._checks_run != 1 and self._checks_run % 240:
+            return
+        try:
+            from superlocalmemory.infra import log_policy
+
+            cfg = _diagnostics()
+            if cfg is not None:
+                log_policy.apply_third_party_levels(cfg)
+                log_policy.enforce_log_cap(state_path("logs"), cfg)
+        except Exception:  # noqa: BLE001 - housekeeping must never stop a health check
+            logger.debug("log housekeeping failed", exc_info=True)
+
     def _check_once(self) -> None:
         """Single health check cycle."""
         proc = psutil.Process(os.getpid())
@@ -344,16 +396,19 @@ class HealthMonitor:
         counted = self._budgeted(slm_workers)
         total_rss_mb = daemon_rss_mb + sum(w["rss_mb"] for w in counted)
 
-        # Structured log entry
-        log_structured(
-            level="info",
-            operation="health_check",
-            memory_rss_mb=round(daemon_rss_mb, 1),
-            total_rss_mb=round(total_rss_mb, 1),
-            worker_count=len(slm_workers),
-            workers=slm_workers,
-            budget_mb=self._budget_mb,
-        )
+        # Structured log entry: at ``standard`` only when something changed (plus a slow heartbeat)
+        if self._health_line_due(daemon_rss_mb, total_rss_mb, slm_workers):
+            log_structured(
+                level="info",
+                operation="health_check",
+                memory_rss_mb=round(daemon_rss_mb, 1),
+                total_rss_mb=round(total_rss_mb, 1),
+                worker_count=len(slm_workers),
+                workers=slm_workers,
+                budget_mb=self._budget_mb,
+                _gated=True,
+            )
+        self._housekeeping()
 
         self._enforce_budget(total_rss_mb, counted)
         self._relieve_pressure(slm_workers)

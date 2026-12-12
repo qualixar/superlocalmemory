@@ -1485,30 +1485,48 @@ def resolve_diagnostics(section: object, environ: Mapping[str, str] | None = Non
     return DiagnosticsConfig(**resolved)
 
 
-_DIAGNOSTICS_FILE_CACHE: dict[str, tuple[int, int, dict]] = {}
+_SECTION_CACHE: dict[tuple[str, str], tuple[int, int, dict]] = {}
 
 
-def _diagnostics_section(path: Path) -> dict:
-    """The ``diagnostics`` object of ``path``, re-read only when the file changed."""
-    key = str(path)
+def _json_section(path: Path, name: str) -> dict:
+    """The ``name`` object of the JSON file ``path``, re-read only when the file changed."""
+    key = (str(path), name)
     try:
         stat = path.stat()
     except OSError:
-        _DIAGNOSTICS_FILE_CACHE.pop(key, None)
+        _SECTION_CACHE.pop(key, None)
         return {}
     stamp = (stat.st_mtime_ns, stat.st_size)
-    cached = _DIAGNOSTICS_FILE_CACHE.get(key)
+    cached = _SECTION_CACHE.get(key)
     if cached is not None and cached[:2] == stamp:
         return cached[2]
     section: dict = {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        found = data.get("diagnostics") if isinstance(data, dict) else None
+        found = data.get(name) if isinstance(data, dict) else None
         section = dict(found) if isinstance(found, dict) else {}
     except (OSError, ValueError):
         section = {}
-    _DIAGNOSTICS_FILE_CACHE[key] = (*stamp, section)
+    _SECTION_CACHE[key] = (*stamp, section)
     return section
+
+
+def _diagnostics_section(path: Path) -> dict:
+    """The ``diagnostics`` object of ``path``, re-read only when the file changed."""
+    return _json_section(path, "diagnostics")
+
+
+def config_flag(section: str, key: str, default: object = None, base_dir: Path | str | None = None) -> object:
+    """One value of ``config.json``'s ``section`` (for example ``reranker.inline_respawn``).
+
+    Cheap enough for a request path (the file is re-read only when it changes). Never raises:
+    an unreadable file means ``default``. Environment overrides are the caller's business.
+    """
+    try:
+        root = Path(base_dir) if base_dir is not None else _runtime_base_dir()
+        return _json_section(root / "config.json", section).get(key, default)
+    except Exception:  # noqa: BLE001 - a flag read must never break a request
+        return default
 
 
 def load_diagnostics_config(base_dir: Path | str | None = None) -> DiagnosticsConfig:

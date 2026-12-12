@@ -85,7 +85,13 @@ _last_pressure_release: float | None = None
 
 
 def _inline_respawn_allowed() -> bool:
-    return os.environ.get("SLM_RERANKER_INLINE_RESPAWN", "").strip().lower() in ("1", "true", "yes", "on")
+    """The rollback switch: env ``SLM_RERANKER_INLINE_RESPAWN`` first, then config ``reranker.inline_respawn``."""
+    raw = os.environ.get("SLM_RERANKER_INLINE_RESPAWN")
+    if raw is None:
+        from superlocalmemory.core.config import config_flag
+
+        raw = config_flag("reranker", "inline_respawn", False)
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
 
 
 def note_pressure_release() -> None:

@@ -57,7 +57,12 @@ def media_intent(query: str) -> bool:
 
 def recall_wake_mode() -> str:
     """``SLM_MEDIA_RECALL_WAKE``: intent (default) | always (the 4.2.36 behaviour) | never."""
-    mode = os.environ.get("SLM_MEDIA_RECALL_WAKE", "intent").strip().lower()
+    mode = os.environ.get("SLM_MEDIA_RECALL_WAKE")
+    if mode is None:
+        from superlocalmemory.core.config import config_flag
+
+        mode = str(config_flag("media", "recall_wake", "intent"))
+    mode = mode.strip().lower()
     return mode if mode in ("intent", "always", "never") else "intent"
 MEDIA_SOURCE_TYPES = frozenset({"media", "document"})
 _IN_CHUNK = 500
