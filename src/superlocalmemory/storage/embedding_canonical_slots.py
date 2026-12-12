@@ -16,11 +16,19 @@ A rename fires no trigger and rewrites the triggers that name the column, so
 :func:`swap` re-creates the vector change-log trigger and the hub-baseline
 trigger, and logs a vector change for every fact, which every change-tracked
 cache reads.
+
+WHERE THE COLUMNS ARE (WP-8). Once the background move has emptied the inline vector columns, the
+live columns and their twins are the columns of ``fact_vectors`` (M086 creates all six), and every
+function here works on that table; before that they work on ``atomic_facts`` as always. :func:`layout`
+says which. A store half way through the move ("mixed") is refused with a plain message, because
+twins staged in one table and swapped in the other would lose the new vectors.
 """
 
 from __future__ import annotations
 
 from typing import Any
+
+from superlocalmemory.storage import fact_vectors as _fv
 
 CANONICAL = ("embedding", "fisher_mean", "fisher_variance")
 NEXT_SUFFIX = "_next"
@@ -32,7 +40,44 @@ def _columns(conn: Any) -> set[str]:
     return {str(r[1]) for r in conn.execute("PRAGMA table_info(atomic_facts)")}
 
 
+def layout(conn: Any) -> str:
+    """``"inline"`` (vectors live in ``atomic_facts``), ``"side"`` (the move finished: they live in
+    ``fact_vectors``) or ``"mixed"`` (the move is part way)."""
+    if not _fv.has_table(conn):
+        return "inline"
+    inline = [c for c in CANONICAL if c in _columns(conn)]
+    if not inline:
+        return "side"
+    held_inline = " OR ".join(f"a.{c} IS NOT NULL" for c in inline)
+    only_side = " OR ".join(f"(v.{c} IS NOT NULL AND a.{c} IS NULL)" for c in inline)
+    if conn.execute("SELECT 1 FROM fact_vectors v JOIN atomic_facts a ON a.fact_id = v.fact_id "
+                    f"WHERE {only_side} LIMIT 1").fetchone() is None:
+        return "inline"
+    if conn.execute(f"SELECT 1 FROM atomic_facts a WHERE {held_inline} LIMIT 1").fetchone() is None:
+        return "side"
+    return "mixed"
+
+
+def _where(conn: Any) -> str:
+    """The table the live columns and twins are in right now; refuses a half-moved store."""
+    kind = layout(conn)
+    if kind == "mixed":
+        raise _fv.SplitStoreSwitchError(
+            "vectors are still being moved into their own table; try the switch again in a few minutes")
+    return "fact_vectors" if kind == "side" else "atomic_facts"
+
+
+def next_expr(conn: Any, column: str, alias: str = "f") -> str:
+    """SQL for the twin of ``column`` of the fact ``alias`` (a row of ``atomic_facts``), wherever it is."""
+    twin = next_name(column)
+    if _where(conn) == "fact_vectors":
+        return f"(SELECT v.{twin} FROM fact_vectors v WHERE v.fact_id = {alias}.fact_id)"
+    return f"{alias}.{twin}"
+
+
 def live_columns(conn: Any) -> list[str]:
+    if _where(conn) == "fact_vectors":
+        return list(CANONICAL)
     present = _columns(conn)
     return [c for c in CANONICAL if c in present]
 
@@ -43,6 +88,8 @@ def next_name(column: str) -> str:
 
 def ensure_next_columns(conn: Any) -> list[str]:
     """Add the ``*_next`` twins that are missing (O(1) each). Returns the live names."""
+    if _where(conn) == "fact_vectors":
+        return list(CANONICAL)  # M086 made every twin
     present = _columns(conn)
     live = [c for c in CANONICAL if c in present]
     for column in live:
@@ -53,6 +100,15 @@ def ensure_next_columns(conn: Any) -> list[str]:
 
 def write_next(conn: Any, fact_id: str, values: dict[str, bytes | None]) -> None:
     live = [c for c in CANONICAL if c in values]
+    if _where(conn) == "fact_vectors":
+        twins = [next_name(c) for c in live]
+        conn.execute(
+            f"INSERT INTO fact_vectors (fact_id, profile_id, {', '.join(twins)}) "
+            f"SELECT fact_id, profile_id, {', '.join('?' for _ in twins)} FROM atomic_facts "
+            "WHERE fact_id = ? "
+            f"ON CONFLICT(fact_id) DO UPDATE SET {', '.join(f'{t} = excluded.{t}' for t in twins)}",
+            (*(values[c] for c in live), fact_id))
+        return
     sets = ", ".join(f"{next_name(c)} = ?" for c in live)
     conn.execute(f"UPDATE atomic_facts SET {sets} WHERE fact_id = ?",
                  (*(values[c] for c in live), fact_id))
@@ -97,18 +153,23 @@ def _log_every_vector_changed(conn: Any) -> None:
 def swap(conn: Any) -> list[str]:
     """Exchange every live column with its twin. Caller holds the write txn."""
     swapped = []
-    present = _columns(conn)
+    table = _where(conn)
+    present = ({str(r[1]) for r in conn.execute(f"PRAGMA table_info({table})")})
     for column in CANONICAL:
         twin = next_name(column)
         if column not in present or twin not in present:
             continue
-        conn.execute(f"ALTER TABLE atomic_facts RENAME COLUMN {column} TO {column}{_SWAP_SUFFIX}")
-        conn.execute(f"ALTER TABLE atomic_facts RENAME COLUMN {twin} TO {column}")
-        conn.execute(f"ALTER TABLE atomic_facts RENAME COLUMN {column}{_SWAP_SUFFIX} TO {twin}")
+        conn.execute(f"ALTER TABLE {table} RENAME COLUMN {column} TO {column}{_SWAP_SUFFIX}")
+        conn.execute(f"ALTER TABLE {table} RENAME COLUMN {twin} TO {column}")
+        conn.execute(f"ALTER TABLE {table} RENAME COLUMN {column}{_SWAP_SUFFIX} TO {twin}")
         swapped.append(column)
     _recreate_vector_trigger(conn)
     _rebind_hub_baseline_trigger(conn)
-    _sync_side_table(conn)
+    if table == "fact_vectors":
+        # the mirror triggers' bodies name fact_vectors.embedding; the renames carried them to the twin
+        _fv.rebind_triggers(conn)
+    else:
+        _sync_side_table(conn)
     _log_every_vector_changed(conn)
     return swapped
 
@@ -116,6 +177,10 @@ def swap(conn: Any) -> list[str]:
 def missing_next(conn: Any, column: str = "embedding") -> int:
     """Facts whose twin is still empty (a row replaced after it was staged)."""
     twin = next_name(column)
+    if _where(conn) == "fact_vectors":
+        return int(conn.execute(
+            f"SELECT COUNT(*) FROM atomic_facts a LEFT JOIN fact_vectors v ON v.fact_id = a.fact_id "
+            f"WHERE v.{twin} IS NULL").fetchone()[0])
     if twin not in _columns(conn):
         return -1
     return int(conn.execute(f"SELECT COUNT(*) FROM atomic_facts WHERE {twin} IS NULL")
@@ -124,20 +189,28 @@ def missing_next(conn: Any, column: str = "embedding") -> int:
 
 def clear_next_chunk(conn: Any, after_rowid: int) -> int | None:
     """NULL the twins of the next CLEAR_CHUNK rows; the new cursor, None when done."""
-    twins = [next_name(c) for c in CANONICAL if next_name(c) in _columns(conn)]
-    if not twins:
-        return None
     rows = conn.execute("SELECT rowid FROM atomic_facts WHERE rowid > ? ORDER BY rowid LIMIT ?",
                         (after_rowid, CLEAR_CHUNK)).fetchall()
     if not rows:
         return None
     last = int(rows[-1][0])
-    sets = ", ".join(f"{t} = NULL" for t in twins)
-    where = " OR ".join(f"{t} IS NOT NULL" for t in twins)
-    conn.execute(f"UPDATE atomic_facts SET {sets} WHERE rowid > ? AND rowid <= ? AND ({where})",
-                 (after_rowid, last))
+    # Both places, always: the move may have finished while the replaced values were still waiting to be
+    # cleared, and a twin left behind in either is 3 KB of dead weight for every fact.
+    twins = [next_name(c) for c in CANONICAL if next_name(c) in _columns(conn)]
+    if twins:
+        sets = ", ".join(f"{t} = NULL" for t in twins)
+        where = " OR ".join(f"{t} IS NOT NULL" for t in twins)
+        conn.execute(f"UPDATE atomic_facts SET {sets} WHERE rowid > ? AND rowid <= ? AND ({where})",
+                     (after_rowid, last))
+    if _fv.has_table(conn):
+        side = [next_name(c) for c in CANONICAL]
+        sets = ", ".join(f"{t} = NULL" for t in side)
+        where = " OR ".join(f"{t} IS NOT NULL" for t in side)
+        conn.execute(
+            f"UPDATE fact_vectors SET {sets} WHERE fact_id IN (SELECT fact_id FROM atomic_facts "
+            f"WHERE rowid > ? AND rowid <= ?) AND ({where})", (after_rowid, last))
     return last
 
 
-__all__ = ["CANONICAL", "CLEAR_CHUNK", "clear_next_chunk", "ensure_next_columns",
-           "live_columns", "missing_next", "next_name", "swap", "write_next"]
+__all__ = ["CANONICAL", "CLEAR_CHUNK", "clear_next_chunk", "ensure_next_columns", "layout",
+           "live_columns", "missing_next", "next_expr", "next_name", "swap", "write_next"]

@@ -608,7 +608,7 @@ class MaintenanceScheduler:
             if mv.held(Path(self._db.db_path).parent):
                 return
             with self._db.raw_connection() as conn:
-                if not mv.ready(conn) or mv.is_complete(conn):
+                if not mv.ready(conn) or mv.is_complete(conn) or mv.reindex_active(conn):
                     self._record_step("vector move", True)
                     return
                 mv.ensure_guards(conn)
@@ -616,6 +616,8 @@ class MaintenanceScheduler:
             cursor, moved = "", 0
             while time.monotonic() < deadline and self._running:
                 with self._db.raw_connection() as conn:
+                    if mv.reindex_active(conn):  # a model switch started: the vectors stay where they are
+                        break
                     result = mv.move_chunk(conn, after=cursor, limit=self._VECTOR_MOVE_CHUNK)
                 if result.cursor is None:
                     break

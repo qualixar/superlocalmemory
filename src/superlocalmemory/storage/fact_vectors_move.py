@@ -73,6 +73,14 @@ def ready(conn: sqlite3.Connection) -> bool:
     return names == {"fact_vectors", "fact_vectors_flags"}
 
 
+def reindex_active(conn: sqlite3.Connection) -> bool:
+    """A model switch is building a new space. It stages its twin columns in whichever table holds the
+    vectors when it starts, so the vectors must not change tables until it is over."""
+    from superlocalmemory.storage import vector_parity
+
+    return vector_parity.reindex_in_progress(conn)
+
+
 def guards_in_place(conn: sqlite3.Connection) -> bool:
     """Both "this vector changed" triggers stand down while the move runs (or do not exist)."""
     for name, check in ((_fsc.trigger_name("update_vector"), _fsc.is_guarded),
@@ -163,6 +171,8 @@ def move_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEFAUL
         raise MoveError("fact_vectors is not set up (M086 has not run)")
     if not guards_in_place(conn):
         raise MoveError("the vector-change triggers have no guard yet; call ensure_guards first")
+    if reindex_active(conn):
+        raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
     rows = conn.execute(
         f"SELECT fact_id, profile_id, {_COLS} FROM atomic_facts "
         f"WHERE fact_id > ? AND ({_ANY_INLINE}) ORDER BY fact_id LIMIT ?", (after, int(limit))).fetchall()
@@ -210,6 +220,8 @@ def restore_chunk(conn: sqlite3.Connection, *, after: str = "", limit: int = DEF
         raise MoveError("fact_vectors is not set up (M086 has not run)")
     if not guards_in_place(conn):
         raise MoveError("the vector-change triggers have no guard yet; call ensure_guards first")
+    if reindex_active(conn):
+        raise MoveError("a model switch is in progress; vectors stay where they are until it is over")
     rows = conn.execute(
         f"SELECT v.fact_id, {', '.join('v.' + c for c in COLUMNS)} FROM fact_vectors v "
         f"JOIN atomic_facts a ON a.fact_id = v.fact_id "
@@ -272,5 +284,5 @@ def run(conn: sqlite3.Connection, *, restore: bool = False, limit: int = DEFAULT
 
 
 __all__ = ["ChunkResult", "DEFAULT_CHUNK", "HOLD_FILE", "MoveError", "ensure_guards", "guards_in_place",
-           "held", "hold", "is_complete", "move_chunk", "moved_out", "ready", "release", "restore_chunk", "run",
-           "status"]
+           "held", "hold", "is_complete", "move_chunk", "moved_out", "ready", "reindex_active", "release",
+           "restore_chunk", "run", "status"]
