@@ -5,6 +5,26 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.38] — Each app keeps its own profile
+
+### Changed
+
+- **`switch_profile` now moves only the app that calls it.** Antigravity can work in one profile, a Claude bot in another and Hermes in a third, all at the same time, on one SuperLocalMemory. Before, a switch from any app moved every app, the CLI and the dashboard with it. The answer says `"scope": "connection"`; the choice lasts until that app's SuperLocalMemory connection restarts. `switch_profile` with `"everyone": true` moves the whole installation, as before; so do `slm profile switch` and the dashboard.
+- **An app can start in its own profile.** Set `SLM_PROFILE_ID=<name>` in its MCP server entry (and in its own environment, so its hooks follow). An app connected over HTTP can send `X-SLM-Workspace: <name>` instead. The daemon honours that header only from this computer, never through Web access or a proxy, never with sign-in required, and only for a profile that exists. See [Profiles](docs/profiles.md).
+- **An app's profile covers everything it does with a memory:** saving (text, pictures, PDFs), search and recall, delete, edit, review, and the status tool.
+- In company mode (sign-in required) a switch works as before: per signed-in user, with a role needed on the target workspace.
+
+### Fixed
+
+- **Switching the installation's profile failed with "1 in-flight operation(s) did not drain"** whenever a memory was still being saved in the background, which on a large store (each memory taking 30 to 45 seconds) was nearly always. A switch now waits for that memory to finish, up to 30 seconds, instead of giving up after 5.
+- **Delete, edit, review, picture and PDF saves, and status used the installation's profile** for a caller whose own profile differed (an app on another profile, or a signed-in person in company mode). They now act on the caller's profile.
+
+### Known limits
+
+- On a large store, finishing one saved memory (linking it to similar memories and to its scene) can take 30 to 45 seconds, so a whole-installation switch can still be refused when one takes longer than 30 seconds; try again. A per-app switch never waits.
+- An app's hooks follow its profile only when `SLM_PROFILE_ID` is set in that app's environment; a `switch_profile` call moves its MCP tools, not its hooks.
+- `X-SLM-Workspace` does not change dashboard-only routes (export, chat, trust and learning pages); they follow the installation's profile.
+
 ## [4.2.37] — A large memory store stays fast and gets smaller
 
 **Upgrading changes the store.** Schema 86 is applied on first start. Vectors then move into their own table in the background, and redundant provenance rows are removed a few at a time. The freed space goes back to the disk by itself: once, at a daemon start when nothing else has the store open, and a little every minute after that. `slm db vacuum` does the first step by hand, with SuperLocalMemory stopped. `SLM_AUTO_VACUUM=0` switches the automatic step off. To go back to 4.2.36, run `slm db restore-inline-vectors`, then `slm db backfill-lineage`, then `slm db prepare-downgrade`.

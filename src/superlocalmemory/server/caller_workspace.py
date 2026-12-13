@@ -181,6 +181,41 @@ def _owner_binding(scope: dict, app_state: Any) -> str:
     return binding if len(binding) <= 128 else ""
 
 
+def _named_by_local_app(scope: dict, app_state: Any) -> str:
+    """The profile a local app's connection works in (``X-SLM-Workspace``), or ``""``.
+
+    Sent by ``slm mcp`` for the app it serves (mcp/connection_workspace). It
+    chooses only what the machine owner could name per call anyway, so it is
+    honoured under the same conditions as the owner binding: this computer,
+    not proxied, no Web access key, no signed-in session, sign-in not required,
+    and a profile that exists. Anything else falls back to the usual workspace.
+    """
+    import re
+
+    from superlocalmemory.server.forwarded_guard import has_forwarding_header
+    from superlocalmemory.server.remote_access import (
+        is_trusted_local_peer,
+        principal_from_scope,
+    )
+
+    headers = dict(scope.get("headers") or ())
+    named = headers.get(b"x-slm-workspace", b"").decode("latin-1").strip()
+    if not named or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", named):
+        return ""
+    if (not is_trusted_local_peer(scope) or has_forwarding_header(scope.get("headers"))
+            or principal_from_scope(scope) is not None or session_token_from_scope(scope)):
+        return ""
+    rbac = getattr(app_state, "rbac", None)
+    if rbac is not None and rbac.require_login():
+        return ""
+    engine = getattr(app_state, "engine", None)
+    db = getattr(engine, "_db", None)
+    if db is None:
+        return ""
+    rows = db.execute("SELECT 1 FROM profiles WHERE profile_id = ?", (named,))
+    return named if rows else ""
+
+
 def current_owner_workspace_binding() -> str:
     """Forward routing to nested daemon calls without granting any permission."""
     return _OWNER_BINDING.get()
@@ -192,6 +227,9 @@ def resolve_caller_workspace(scope: dict, app_state: Any) -> CallerWorkspace:
     rbac = getattr(app_state, "rbac", None)
     token = session_token_from_scope(scope)
     if not token:
+        named = _named_by_local_app(scope, app_state)
+        if named:
+            return CallerWorkspace(named, bound=True)
         binding = _owner_binding(scope, app_state)
         if binding:
             scope.setdefault("state", {})[_OWNER_KEY] = binding

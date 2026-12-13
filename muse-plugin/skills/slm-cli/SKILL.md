@@ -98,7 +98,7 @@ Required arguments are shown; `slm tool describe <name>` lists the rest.
 | `run_view` | `slm tool run_view` | Run one of your saved views, or list them. |
 | `search` | `slm tool search --query <query>` | Full-text search across memories using FTS5 with BM25 ranking. |
 | `settle_dispute` | `slm tool settle_dispute --dispute-id <dispute_id> --keep <keep>` | Settle one dispute from ``list_disputes`` or recall, or take a decision back. |
-| `switch_profile` | `slm tool switch_profile --profile-id <profile_id>` | Switch the active memory profile. All operations scope to this profile. |
+| `switch_profile` | `slm tool switch_profile --profile-id <profile_id>` | Switch memory profile: this app only over MCP; the whole installation from the CLI or with everyone=true. |
 | `update_memory` | `slm tool update_memory --fact-id <fact_id> --content <content>` | Update the content of a specific memory by exact fact ID. |
 
 ### Memory kinds

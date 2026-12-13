@@ -14,6 +14,7 @@ import json
 import logging
 import threading
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
@@ -81,9 +82,20 @@ def run_operation(
                 "pending materialization deferred during profile transition"
             )
         return None
-    with runtime.operation() as snapshot:
+    # A background lease: a switch waits for this one memory to finish (up to
+    # _BACKGROUND_SETTLE_SECS) instead of failing after its 5-second drain.
+    # On a 3 GB store one memory took longer than that, and every switch 503'd.
+    lease = runtime.operation_nowait() if runtime is not None else nullcontext(None)
+    with lease as snapshot:
+        if snapshot is None and runtime is not None:
+            if expected_profile_id is not None:
+                raise PendingProfileMismatchError(
+                    "pending materialization deferred during profile transition"
+                )
+            return None
         if (
-            expected_profile_id is not None
+            snapshot is not None
+            and expected_profile_id is not None
             and snapshot.profile_id != expected_profile_id
         ):
             raise PendingProfileMismatchError(

@@ -29,6 +29,7 @@ Engine is ONLY in the recall_worker. This process stays at ~20MB.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import time
@@ -161,7 +162,12 @@ def _try_socket_first(prompt: str, session_id: str, budget: _Budget | None = Non
     did not answer in time: the daemon is busy, so nothing else is tried (A-15).
     """
     from superlocalmemory.hooks import hook_daemon
+    from superlocalmemory.mcp.connection_workspace import ENV as _PROFILE_ENV
 
+    # The socket recalls in the installation's profile. An app that set its own
+    # (SLM_PROFILE_ID) goes over HTTP instead, which carries it (4.2.38).
+    if (os.environ.get(_PROFILE_ENV) or "").strip():
+        return None
     wait = CLIENT_BUDGET_S if budget is None else min(CLIENT_BUDGET_S, budget.remaining())
     response, outcome = hook_daemon.socket_recall(prompt=prompt, session_id=session_id,
                                                   timeout=wait)

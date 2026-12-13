@@ -151,6 +151,9 @@ class SLMFastMCP(MCPServer):
 
         install_tool_error_results()
         self._slm_allowed = None
+        # Set when this server is one app's stdio connection (run_stdio_async):
+        # its calls then run in that connection's own profile.
+        self._slm_stdio = False
 
     def add_tool(self, fn, *args, **kwargs):
         """Register ``fn`` behind the default READ gate (mcp/tool_gate, OPS-17).
@@ -169,7 +172,12 @@ class SLMFastMCP(MCPServer):
         from mcp_types import INVALID_REQUEST
 
         try:
-            return await super().read_resource(uri, context)
+            if not self._slm_stdio:
+                return await super().read_resource(uri, context)
+            from superlocalmemory.mcp import connection_workspace
+
+            with connection_workspace.stdio_call(), connection_workspace.pinned():
+                return await super().read_resource(uri, context)
         except ResourceError as exc:
             cause = exc.__cause__
             while cause is not None and not isinstance(cause, PermissionError):
@@ -214,11 +222,17 @@ class SLMFastMCP(MCPServer):
         # controls discovery: media handlers own actionable opt-in refusals.
         if self._slm_allowed is not None and name not in self._slm_allowed:
             raise ValueError("This tool is not enabled for this connection")
-        return await super().call_tool(name, arguments, context)
+        if not self._slm_stdio:
+            return await super().call_tool(name, arguments, context)
+        from superlocalmemory.mcp import connection_workspace
+
+        with connection_workspace.stdio_call(), connection_workspace.pinned():
+            return await super().call_tool(name, arguments, context)
 
     async def run_stdio_async(self) -> None:
         from superlocalmemory.mcp.local_lifecycle import run_stdio
 
+        self._slm_stdio = True
         await run_stdio(self, self._run_local_transport)
 
     async def _run_local_transport(self) -> None:

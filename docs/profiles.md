@@ -53,20 +53,46 @@ slm profile create client-acme
 
 ### Switch profiles
 
-```bash
-slm profile switch work
-```
+Each app keeps its own profile. Antigravity can work in one, a Claude bot in
+another and Hermes in a third, all at the same time, against one SuperLocalMemory.
 
-Switching changes the active profile for the whole installation: the CLI, the
-dashboard and every connected agent use it until you switch again. From an MCP
-client the same switch is the `switch_profile` tool:
+From an app, the `switch_profile` tool moves **that app only**:
 
 ```json
 { "tool": "switch_profile", "arguments": { "profile_id": "work" } }
 ```
 
+The answer says `"scope": "connection"`. Other apps, the CLI and the dashboard
+stay where they are. The choice lasts until the app restarts its SuperLocalMemory
+connection.
+
+To start an app in a profile every time, set `SLM_PROFILE_ID` in that app's MCP
+server entry (and in its own environment, so its hooks follow too):
+
+```json
+{ "command": "slm", "args": ["mcp"], "env": { "SLM_PROFILE_ID": "work" } }
+```
+
+An app connected over HTTP (`/mcp`, for example n8n) can send the header
+`X-SLM-Workspace: work` on its requests instead; the daemon honours it only from
+this computer, never through Web access, and only for a profile that exists.
+
+The installation's active profile is what an app uses until it chooses one, and
+what the CLI and the dashboard use. Move it with:
+
+```bash
+slm profile switch work
+```
+
+or from the dashboard's Profiles page, or with
+`switch_profile` and `"everyone": true`. That waits for a memory still being
+saved to finish (up to 30 seconds on a large store) before it switches.
+
 `switch_profile` is in the `core`, `code`, `full` and `power` tool sets and in
 the default set; it is not in `mesh`, which is coordination only.
+
+In company mode (sign-in required) a switch is per signed-in user, checked
+against that user's role on the target workspace, as before.
 
 ### Use another profile for one call
 
@@ -102,8 +128,8 @@ slm profile switch personal    # personal project memories are now active
 ```bash
 slm profile create client-alpha
 slm profile create client-beta
-slm profile switch client-alpha   # only Alpha's context is recalled
-slm profile switch client-beta
+slm profile switch client-alpha   # the whole installation moves to Alpha
+# or keep each app in its own client: SLM_PROFILE_ID=client-beta in that app's MCP entry
 ```
 
 ### One profile for Web access

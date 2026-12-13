@@ -274,8 +274,8 @@ slm doctor [--json]    # preflight check including daemon and embedding worker
 
 `session_init` operates on the active profile. To load another existing profile's
 context without changing the active one, pass `profile_id`. `switch_profile`
-moves the active profile for every later call and for other sessions on this
-machine; use it only when the user asks to move. See `slm-profile`.
+moves this app (only this connection) for every later call; other apps keep
+theirs. Use it when the user asks to move. See `slm-profile`.
 
 The returned `memories` array reflects facts stored in the profile that
 answered. To also surface shared or global facts, call `recall` with
@@ -305,4 +305,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.38 · Qualixar · AGPL-3.0-or-later*

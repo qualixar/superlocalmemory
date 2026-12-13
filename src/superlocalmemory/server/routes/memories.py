@@ -254,6 +254,13 @@ def _routed_profile(value) -> str | None:
         raise HTTPException(422, detail=str(exc)) from exc
 
 
+def _callers_profile(named: str | None) -> str | None:
+    """The named profile, else the one this caller chose, else None (the active one)."""
+    from superlocalmemory.server.caller_workspace import bound_workspace
+
+    return named or bound_workspace()
+
+
 def _authorize_memory_mutation(
     request: Request,
     operation: str,
@@ -278,6 +285,7 @@ def _authorize_memory_mutation(
     """
     from superlocalmemory.server.write_identity import require_write_actor
 
+    profile = _callers_profile(profile)
     actor_id = require_write_actor(
         request,
         getattr(request.app.state, "daemon_descriptor", None),
@@ -336,6 +344,7 @@ def _authorize_review_read(request: Request, profile: str | None):
     from superlocalmemory.access.rbac import Permission as _Perm
     from superlocalmemory.server.rbac_enforce import require_permission as _rbac_require
 
+    profile = _callers_profile(profile)
     _rbac_require(request, _Perm.READ, profile=profile)
     engine = _get_engine(request)
     if engine is None:
@@ -1420,7 +1429,7 @@ def get_memory_facts(request: Request, memory_id: str):
         engine = get_engine_lazy(request.app.state)
         if engine is None:
             raise HTTPException(status_code=503, detail="Engine not initialized")
-        active_profile = engine.profile_id
+        active_profile = _callers_profile(None) or engine.profile_id
         mem_map = engine._db.get_memory_content_batch(
             [memory_id], active_profile, include_global=True, include_shared=True,
         )

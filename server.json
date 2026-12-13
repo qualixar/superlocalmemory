@@ -16,7 +16,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "4.2.37"
+      "version": "4.2.38"
     },
     {
       "identifier": "superlocalmemory",
@@ -31,7 +31,7 @@
       "transport": {
         "type": "stdio"
       },
-      "version": "4.2.37"
+      "version": "4.2.38"
     }
   ],
   "repository": {
@@ -39,6 +39,6 @@
     "url": "https://github.com/qualixar/superlocalmemory"
   },
   "title": "SuperLocalMemory",
-  "version": "4.2.37",
+  "version": "4.2.38",
   "websiteUrl": "https://superlocalmemory.com"
 }

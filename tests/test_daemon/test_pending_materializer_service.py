@@ -34,6 +34,9 @@ class FakeRuntime:
 
         return _Lease()
 
+    # The background writer takes a background lease (materializer.run_operation).
+    operation_nowait = operation
+
 
 class FakeStore:
     def __init__(self, items=()):

@@ -507,7 +507,7 @@ Report how using recalled memories turned out.
 | `health` | `profile_id`, `memory` | Math-layer, database and component health; `memory=true` returns the Memory Health report instead (deliveries, use rates with ranges, randomised effects with intervals, judge certificates, second opinions, and a `trust` section: origin counts, `waiting_items` (memories waiting for the user's OK, with where each came from) and the credentials held as `[REDACTED:TYPE:LAST4]` placeholders by type; ids and numbers only) |
 | `get_mode` | none | Current mode and its capabilities |
 | `set_mode` | `mode` (`a`, `b`, `c`) | Switch mode and reset the engine |
-| `switch_profile` | `profile_id` | Switch the active memory profile for this computer |
+| `switch_profile` | `profile_id`, `everyone` (`false`) | Move this app to another memory profile; `everyone=true` moves the whole installation |
 | `memory_used` | `profile_id` | Usage by fact type and lifecycle state |
 | `backup_status` | none | Backup state and available backup files |
 | `build_graph` | none | Rebuild knowledge-graph edges for the active profile |
@@ -529,8 +529,10 @@ Report how using recalled memories turned out.
 | `record_agent_experience`, `record_cognitive_turn`, `finalize_cognitive_turn` | `payload` or `receipt_id` and `outcome`, `profile_id` | Contract-validated receipts. They never change recall, ranking or routing |
 | `observe_bounded_loop_evidence`, `observe_bounded_loop_execution_learning` | `workspace` | Import read-only evidence from an installed Bounded Loops. See [Bounded Loops bridge](bounded-loops-bridge.md) |
 
-`switch_profile` changes the active profile for the whole machine. To touch
-another profile once, pass `profile_id` to the individual call instead.
+`switch_profile` moves only the app that calls it: each app keeps its own
+profile (see [Profiles](profiles.md)). `everyone=true` moves the installation's
+active profile, which the CLI, the dashboard and apps that chose none use. To
+touch another profile once, pass `profile_id` to the individual call instead.
 
 ---
 
