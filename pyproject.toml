@@ -50,7 +50,6 @@ dependencies = [
     "keyring==25.7.0",
     "zeroconf>=0.140",
     "lightgbm==4.6.0",
-    "orjson==3.11.9",
     # TOML writer for portable-kit IDE config (codex uses .codex/config.toml).
     # stdlib tomllib is read-only; without this, connect_ide('codex') silently
     # fails to write the MCP server block.
@@ -148,9 +147,8 @@ injection = [
 learning = [
     "lightgbm>=4.0.0",
 ]
-performance = [
-    "orjson>=3.9.0",
-]
+# Kept empty so `pip install superlocalmemory[performance]` still works.
+performance = []
 lancedb = [
     "lancedb==0.30.2",
 ]

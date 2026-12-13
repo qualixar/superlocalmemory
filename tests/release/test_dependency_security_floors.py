@@ -94,3 +94,15 @@ def test_import_time_version_guard_matches_the_runtime_pins() -> None:
     for module, expected in guard.items():
         name = canonicalize_name(module.replace("_", "-"))
         assert expected == _exact_pin(runtime[name]), module
+
+
+def test_orjson_is_not_installed_by_any_extra() -> None:
+    """PYSEC-2026-4403/4405/4406 cover every orjson release up to 3.13.0, the
+    newest there is, and nothing here imports it. So no install may pull it in."""
+    project = _project()
+    declared = list(project["dependencies"])
+    for extra in project.get("optional-dependencies", {}).values():
+        declared.extend(extra)
+    names = {canonicalize_name(Requirement(line).name) for line in declared}
+
+    assert "orjson" not in names

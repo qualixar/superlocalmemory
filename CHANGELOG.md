@@ -26,12 +26,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `slm restart` and `slm serve stop` now wait up to two minutes for a daemon that accepted the stop to exit. On a large store it could take longer than the old 25 seconds, and the restart reported failure.
 - The Cursor plugin, and the Claude plugin's `uvx` fallback, no longer fail to install on a machine whose Python is 3.15: they now ask `uvx` for Python 3.12 to 3.14.
 - Maintenance holds the write lock for much less time.
 - Mining behaviour patterns no longer keeps the store locked while it reads.
 - A worker released under memory pressure is no longer counted as a crash.
 - A keychain that cannot be reached, or that refuses a secret, no longer leaves it in a plain file.
 - A model switch no longer fails, or leaves an old vector behind, when memories are saved or erased while it runs.
+
+### Security
+
+- `orjson` is no longer a dependency. Every release of it up to 3.13.0, the newest, carries PYSEC-2026-4403, 4405 and 4406, and SuperLocalMemory never imported it. `pip install --upgrade` leaves an already installed copy in place; `pip uninstall orjson` removes it if nothing else of yours needs it.
 
 ### Known limits
 

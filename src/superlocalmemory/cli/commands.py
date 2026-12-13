@@ -3757,25 +3757,6 @@ def _cmd_doctor_checks(args: Namespace, state: dict) -> None:
         _check("Learning deps", "WARN", f"lightgbm installed but broken: {exc}",
                "brew install libomp && pip install --force-reinstall lightgbm")
 
-    _stage("Performance deps")
-    # 6. Performance deps
-    # v3.4.43: diskcache removed from this check — it was a phantom dependency
-    # (declared in pyproject.toml but never imported anywhere in src/ or tests/).
-    # Dropping it closes CVE-2025-69872 (pickle deserialization RCE) without any
-    # behavior change. orjson remains a real performance dep.
-    perf_ok = []
-    for mod in ["orjson"]:
-        try:
-            __import__(mod)
-            perf_ok.append(mod)
-        except Exception:  # dependency import may fail after module discovery
-            pass
-    if perf_ok:
-        _check("Performance deps", "PASS", "orjson")
-    else:
-        _check("Performance deps", "WARN", "Missing: orjson",
-               "pip install orjson")
-
     _stage("Embedding worker")
     # 7. Embedding worker functional test — skipped under --quick.
     if quick:
