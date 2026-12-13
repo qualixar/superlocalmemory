@@ -34,8 +34,8 @@ regardless.
 
 A memory profile (the namespace `profile_id` and `switch_profile` select) is not
 a fourth kind of isolation between bots. Any local caller that can name a profile
-can read it, and `switch_profile` moves the active profile for every bot on the
-computer. Treat profiles as organisation, not privacy.
+can read it. `switch_profile` moves only the connection that calls it, so each bot
+can work in its own profile. Treat profiles as organisation, not privacy.
 
 The practical rule: **`SLM_AGENT_ID` tells you who wrote something; `SLM_DATA_DIR`
 and `scope` decide who can read it.** If two bots on the same Grok Bot computer
@@ -191,4 +191,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.38 · Qualixar · AGPL-3.0-or-later*

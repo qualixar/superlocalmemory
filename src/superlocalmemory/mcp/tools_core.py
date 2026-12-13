@@ -49,6 +49,32 @@ def _projection_queue_depth(db: object) -> int:
         return 0
 
 
+def _switch_this_connection(engine, profile_id: str, old: str) -> dict | None:
+    """Move one stdio connection to ``profile_id``; None when this call is not one.
+
+    Personal mode only: company mode keeps the daemon's per-user switch, which
+    checks the caller's role on the target workspace.
+    """
+    from superlocalmemory.core.admission import Transport, caller_actor
+    from superlocalmemory.mcp import connection_workspace
+
+    if not connection_workspace.in_stdio_call():
+        return None
+    if caller_actor(Transport.MCP, profile_id)[1] != "local":
+        return None
+    rows = engine._db.execute("SELECT 1 FROM profiles WHERE profile_id = ?", (profile_id,))
+    if not rows:
+        return {"success": False,
+                "error": f"Profile '{profile_id}' does not exist. Create it first "
+                         f"(slm profile create {profile_id}), or pick one from the "
+                         "dashboard's Profiles page."}
+    connection_workspace.choose(profile_id)
+    return {"success": True, "previous_profile": old, "current_profile": profile_id,
+            "active_profile": profile_id, "scope": "connection",
+            "message": (f"This app now works in profile '{profile_id}'. Other apps "
+                        "keep their own; pass everyone=true to move them all.")}
+
+
 async def _runtime_profile(get_engine: Callable, explicit: str = "") -> str:
     """Resolve an MCP default profile from daemon runtime truth."""
     if explicit:
@@ -1315,13 +1341,23 @@ def register_core_tools(server, get_engine: Callable) -> None:
 
     @server.tool(title="Switch Memory Profile", annotations=SETS)
     @admits(OperationKind.PROFILE_SWITCH, http_kind=OperationKind.RECALL)
-    async def switch_profile(profile_id: str) -> dict:
-        """Switch the active memory profile. All operations scope to this profile."""
+    async def switch_profile(profile_id: str, everyone: bool = False) -> dict:
+        """Switch memory profile: this app only over MCP; the whole installation from the CLI or with everyone=true.
+
+        From an app's MCP connection this moves only that connection: other apps
+        keep their own profile. ``everyone=true`` (and the command line, which
+        has no connection to move) moves the installation's active profile,
+        which the dashboard and every app that has not chosen one use.
+        """
         try:
             import asyncio
 
             engine = get_engine()
             old = engine.profile_id
+            if not everyone:
+                moved = _switch_this_connection(engine, profile_id, old)
+                if moved is not None:
+                    return moved
             from superlocalmemory.server.caller_workspace import switch_http_workspace
 
             if switch_http_workspace(profile_id):

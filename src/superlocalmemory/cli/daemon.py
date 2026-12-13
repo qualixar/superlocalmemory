@@ -743,6 +743,11 @@ def daemon_request(
         owner_binding = current_owner_workspace_binding()
         if owner_binding:
             headers["X-SLM-Workspace-Binding"] = owner_binding
+        # The profile this app's connection works in, so the daemon acts in it
+        # even for a call that names none (mcp/connection_workspace).
+        from superlocalmemory.mcp.connection_workspace import request_header
+
+        headers.update(request_header())
         # The connection's agent name (SLM_AGENT_ID, or an /mcp/<agent> name
         # vouched by the capability; a bare URL name is only a claim). The
         # daemon believes it only alongside the capability (L-15).

@@ -44,17 +44,23 @@ Creating a profile is a CLI action; there is no MCP tool for it. Over MCP:
 
 ```
 switch_profile(
-  profile_id: str,   # the name of an existing profile
+  profile_id: str,         # the name of an existing profile
+  everyone: bool = False,  # true: move the whole installation instead
 )
 ```
 
-`switch_profile` changes the **active profile**. The change is not private to
-your session: it is written as the machine's active profile, so every later call
-from every session on this machine, and the dashboard, now work in it until
-someone switches again. An unknown name is refused (`Profile '<name>' does not
-exist`); nothing is created. In company mode it also needs a role on the target
-profile. Only switch when the user asks to move; do not switch to peek at
-something.
+`switch_profile` moves **this app only** (`"scope": "connection"` in the
+answer): every later call from this connection works in the new profile, and
+other apps (another agent, a bot, Hermes) keep their own. It lasts until this
+app's SuperLocalMemory connection restarts. To start in a profile every time,
+the user sets `SLM_PROFILE_ID=<name>` in this app's MCP server entry.
+
+`everyone=true` moves the installation's **active profile** instead: the CLI,
+the dashboard and every app that has not chosen its own follow it. An unknown
+name is refused (`Profile '<name>' does not exist`); nothing is created. In
+company mode a switch is per signed-in user and needs a role on the target
+profile. Only switch when the user asks to move; to peek at something, pass
+`profile_id` on that one call.
 
 ### Reaching another profile for one call
 
@@ -176,4 +182,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.38 · Qualixar · AGPL-3.0-or-later*

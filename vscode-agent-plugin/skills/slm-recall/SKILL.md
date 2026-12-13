@@ -585,8 +585,8 @@ to see shared or global facts. See `slm-scope` for the full sharing model.
 
 `recall` queries the active profile. To read another existing profile for one
 call, pass `profile_id="<name>"` (the active profile is not moved). The
-`switch_profile` tool changes the active profile for every later call and for
-other sessions on this machine, so reserve it for when the user asks to move.
+`switch_profile` tool moves this app (only this connection) for every later
+call; other apps keep their own. Use it when the user asks to move.
 See `slm-profile`.
 
 ---
@@ -614,4 +614,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.38 · Qualixar · AGPL-3.0-or-later*

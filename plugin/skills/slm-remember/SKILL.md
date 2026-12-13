@@ -469,9 +469,9 @@ complete sharing model and when to use each scope.
 
 `remember` stores in the active profile. To write one memory to another existing
 profile, pass `profile_id="<name>"`; an unknown name is rejected, never created.
-`switch_profile` moves the active profile for every later call and for other
-sessions on this machine, so use it only when the user asks to move. See
-`slm-profile`.
+`switch_profile` moves this app (only this connection) to another profile for
+every later call; other apps keep theirs. Use it when the user asks to move.
+See `slm-profile`.
 
 ---
 
@@ -498,4 +498,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.38 · Qualixar · AGPL-3.0-or-later*

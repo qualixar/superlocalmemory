@@ -16,12 +16,22 @@ import json
 import sys
 import threading
 
+import pytest
+
 from superlocalmemory.hooks import auto_recall_hook as recall_hook
 from superlocalmemory.hooks import codex_handlers
 from superlocalmemory.hooks.hook_deadline import BoundedResult
 
 PAYLOAD = {"prompt": "why did we pick sqlite for the queue?", "session_id": "codex-77",
            "cwd": "/work/project"}
+
+
+@pytest.fixture(autouse=True)
+def _keep_the_hook_environment_to_this_test(monkeypatch) -> None:
+    """``codex-prompt`` runs in-process here and writes these two into ``os.environ``. A real
+    hook process exits; a test worker does not, and the next test would inherit the session."""
+    for name in ("CLAUDE_SESSION_ID", "CLAUDE_PROJECT_DIR"):
+        monkeypatch.setenv(name, "")
 
 
 def _prompt_children(monkeypatch) -> dict[str, str]:
