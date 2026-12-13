@@ -1233,18 +1233,22 @@ def register_core_tools(server, get_engine: Callable) -> None:
                 is_daemon_running,
             )
             from superlocalmemory.mcp.request_profile import tool_profile
+            from superlocalmemory.server.profile_runtime import current_request_profile
             from superlocalmemory.server.routes.helpers import SLM_VERSION
 
             # The daemon's /status describes its active profile, so a named
-            # profile is counted from the store below instead.
+            # profile, or this app's own when it differs, is counted from the
+            # store below instead.
             named = not isinstance(profile_id, str) or bool(profile_id.strip())
+            own = current_request_profile()
             if not named and await asyncio.to_thread(is_daemon_running):
                 daemon_status = await asyncio.to_thread(
                     daemon_request,
                     "GET",
                     "/status",
                 )
-                if isinstance(daemon_status, dict) and daemon_status.get("profile"):
+                if (isinstance(daemon_status, dict) and daemon_status.get("profile")
+                        and own in (None, daemon_status["profile"])):
                     return {
                         "success": True,
                         "mode": daemon_status.get("mode", "unknown"),
@@ -1267,7 +1271,7 @@ def register_core_tools(server, get_engine: Callable) -> None:
                     }
 
             engine = get_engine()
-            pid, refused = tool_profile(engine, profile_id)
+            pid, refused = tool_profile(engine, profile_id if named else own or "")
             if refused:
                 return refused
             fact_count = engine._db.get_fact_count(pid)

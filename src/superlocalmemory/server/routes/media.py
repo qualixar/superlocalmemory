@@ -94,9 +94,10 @@ def _profile(engine, requested: str, request: Request, permission) -> str:
     profile that exists and one that does not, so names cannot be probed.
     """
 
+    from superlocalmemory.server.caller_workspace import bound_workspace
     from superlocalmemory.server.rbac_enforce import require_permission
 
-    wanted = (requested or "").strip() or engine._profile_id
+    wanted = (requested or "").strip() or bound_workspace() or engine._profile_id
     require_permission(request, permission, profile=wanted)
     if wanted != engine._profile_id and not engine._db.execute(
             "SELECT 1 AS one FROM profiles WHERE profile_id = ?", (wanted,)):
