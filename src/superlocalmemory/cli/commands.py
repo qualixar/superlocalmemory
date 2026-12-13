@@ -4050,6 +4050,15 @@ def _cmd_doctor_checks(args: Namespace, state: dict) -> None:
         except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
             _check("Storage space", "WARN", f"could not measure the memory store: {exc}")
 
+    try:
+        from superlocalmemory.cli.doctor_background import current_finding
+
+        row = current_finding()
+        if row is not None:
+            _check("Background worker", *row)
+    except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
+        _check("Background worker", "WARN", f"could not ask the daemon: {exc}")
+
     _stage("PEP 668 / Install method")
     # 11. PEP 668 advisory (only for the system Python; a venv is exempt)
     #     and whether this Python can load SQLite extensions at all.

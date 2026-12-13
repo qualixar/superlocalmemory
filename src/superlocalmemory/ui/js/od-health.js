@@ -3,6 +3,7 @@
 //
 // Endpoints (confirmed with curl against daemon :8765):
 //   GET /health               → {status, version, pid, state, readiness}
+//   GET /api/background/status → {background: {host, state, ...}}
 //   GET /api/stats            → {overview: {db_size_mb, total_memories, ...}}
 //   GET /api/v3/math/health   → {health: {fisher, sheaf, langevin}, overall, note}
 //   GET /api/agents           → {agents: [{agent_id, profile_id, registered_at}], count, stats}
@@ -239,7 +240,7 @@
     return { cls: 'ok', value: 'Demonstrated', detail: detail };
   }
 
-  function populateKpiStrip(healthData, statsData, mathData, learningData) {
+  function populateKpiStrip(healthData, statsData, mathData, learningData, backgroundData) {
     var strip = document.getElementById('od-h-status');
     if (!strip) return;
 
@@ -273,6 +274,13 @@
       daemonDetail += ' · graph copy ' + esc(String(healthData.projection.depth || 0))
         + ' behind';
       if (daemonCls === 'ok') daemonCls = 'neutral';
+    }
+
+    // A worker that keeps crashing or has stopped answering is said here; a healthy one adds nothing.
+    var worker = (backgroundData && backgroundData.background) || {};
+    if (['broken', 'backoff', 'degraded'].indexOf(worker.state) !== -1) {
+      daemonDetail += ' · background worker: ' + esc(worker.state);
+      if (daemonCls === 'ok') { daemonCls = 'warn'; daemonVal = 'Degraded'; }
     }
 
     // Card 2: Memory DB — from /api/stats
@@ -564,6 +572,7 @@
       fetch('/api/trust/stats').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       fetch('/api/events/stats').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
       fetch('/api/learning/readiness').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
+      fetch('/api/background/status').then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; }),
     ]).then(function (results) {
       var healthData  = results[0];
       var statsData   = results[1];
@@ -572,12 +581,13 @@
       var trustStats  = results[4];
       var eventsStats = results[5];
       var learningData = results[6];
+      var backgroundData = results[7];
 
       // Inject static skeleton — no API data inside
       container.innerHTML = buildSkeleton();
 
       // Populate each section with real API data
-      populateKpiStrip(healthData, statsData, mathData, learningData);
+      populateKpiStrip(healthData, statsData, mathData, learningData, backgroundData);
       populateMathHealth(mathData);
       populateTrustSignals(trustStats);
       populateAgentSummary(agentsData, eventsStats);
