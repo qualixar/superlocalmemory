@@ -62,9 +62,9 @@ def _recompute_entity_communities(
     """
     result: dict[str, int] = {"entity_count": 0, "community_count": 0}
     try:
-        from superlocalmemory.core.entity_community import EntityCommunityBuilder
+        from superlocalmemory.core.bgworker.jobs import communities
 
-        result = EntityCommunityBuilder(db).compute_and_store(profile_id)
+        result = communities.run(db, profile_id)  # in the background worker when it is running
         logger.info(
             "Background entity-community: %d entities, %d communities",
             result.get("entity_count", 0),

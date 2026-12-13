@@ -58,7 +58,10 @@ class GraphAnalyzer:
         """
         from superlocalmemory.core.graph_metrics import compute_graph_metrics
 
-        report = compute_graph_metrics(self._db, profile_id)
+        # In another process whenever there is a file to read it from: this runs inside the daemon,
+        # beside remember and recall (plan 4.2.37, WP-5).
+        report = compute_graph_metrics(self._db, profile_id,
+                                       isolate=getattr(self._db, "db_path", None) is not None)
         if not report.ok:
             logger.warning("Graph metrics: %s", report.summary())
             return {

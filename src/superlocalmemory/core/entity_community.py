@@ -118,19 +118,23 @@ class EntityCommunityBuilder:
 
     def compute_and_store(self, profile_id: str) -> dict[str, int]:
         """Detect communities and replace this profile's stored rows."""
-        mapping = self.detect(profile_id)
+        return self.store(profile_id, self.detect(profile_id))
+
+    def store(self, profile_id: str, mapping: dict[str, int]) -> dict[str, int]:
+        """Replace this profile's rows with ``mapping`` in one transaction: never half old, half new."""
         try:
-            self._db.execute(
-                "DELETE FROM entity_communities WHERE profile_id = ?",
-                (profile_id,),
-            )
-            for entity_id, community_id in mapping.items():
+            with self._db.transaction():
                 self._db.execute(
-                    "INSERT OR REPLACE INTO entity_communities "
-                    "(profile_id, entity_id, community_id, computed_at) "
-                    "VALUES (?, ?, ?, datetime('now'))",
-                    (profile_id, entity_id, community_id),
+                    "DELETE FROM entity_communities WHERE profile_id = ?",
+                    (profile_id,),
                 )
+                for entity_id, community_id in mapping.items():
+                    self._db.execute(
+                        "INSERT OR REPLACE INTO entity_communities "
+                        "(profile_id, entity_id, community_id, computed_at) "
+                        "VALUES (?, ?, ?, datetime('now'))",
+                        (profile_id, entity_id, community_id),
+                    )
         except Exception as exc:
             logger.debug("entity_communities persist failed: %s", exc)
 
