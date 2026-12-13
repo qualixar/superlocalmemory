@@ -257,7 +257,9 @@ def run(args: argparse.Namespace) -> int:
         for q in queries[:3]:  # warm the recall path before timing anything
             get(f"http://127.0.0.1:{args.port}/recall?q={urllib.parse.quote(q)}&limit=5&profile_id=default&fast=true",
                 timeout=180)
+        report["load_started_at"] = time.time()  # lines each save's "t" up with other measurements
         samples = drive(args.port, args.minutes, queries, args.recall_streams)
+        report["remember_samples"] = samples["remember"]
         report["remember"] = summarize(samples["remember"])
         report["recall"] = summarize(samples["recall"])
         report["remember_per_minute"] = per_minute(samples["remember"])

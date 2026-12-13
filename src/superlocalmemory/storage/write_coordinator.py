@@ -29,7 +29,7 @@ from types import MappingProxyType, ModuleType
 from typing import Any, Callable, Literal, Mapping
 
 from superlocalmemory.core.file_lock import LockHeldError, exclusive_lock
-from superlocalmemory.storage.write_lock import get_write_lock
+from superlocalmemory.storage.write_lock import get_write_lock, mark_thread_foreground
 
 try:
     import portalocker as _portalocker_import
@@ -640,6 +640,7 @@ class WriteCoordinator:
             self._condition.notify()
 
     def _run(self) -> None:
+        mark_thread_foreground()  # a save goes ahead of background writers
         self._worker_ident = threading.get_ident()
         try:
             conn = self._open_connection()
