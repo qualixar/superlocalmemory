@@ -621,10 +621,12 @@ class MaintenanceScheduler:
         """
         import os
         import time
+        from contextlib import closing
         from pathlib import Path
 
         from superlocalmemory.core.config import config_flag
         from superlocalmemory.storage import fact_vectors_move as mv
+        from superlocalmemory.storage.read_only import open_read_only
 
         try:
             if (os.environ.get("SLM_FACT_VECTORS_MOVE", "").strip() == "0"
@@ -632,10 +634,13 @@ class MaintenanceScheduler:
                 return
             if mv.held(Path(self._db.db_path).parent):
                 return
-            with self._db.raw_connection() as conn:
-                if not mv.ready(conn) or mv.is_complete(conn) or mv.reindex_active(conn):
+            # Looked at without the writer lock: most ticks find nothing to move, and a save must not wait
+            # for that answer. Each chunk asks again inside its own transaction.
+            with closing(open_read_only(self._db.db_path)) as reader:
+                if not mv.ready(reader) or mv.is_complete(reader) or mv.reindex_active(reader):
                     self._record_step("vector move", True)
                     return
+            with self._db.raw_connection() as conn:
                 mv.ensure_guards(conn)
             deadline = time.monotonic() + (self._VECTOR_MOVE_BUDGET_S if budget_s is None else budget_s)
             cursor, moved = "", 0

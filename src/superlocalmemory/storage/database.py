@@ -1807,7 +1807,7 @@ class DatabaseManager:
             from superlocalmemory.media.generation import bump_generation
             bump_generation()
 
-    def update_langevin_positions(self, rows: Sequence[tuple[str, Any]], *, chunk: int = 500) -> int:
+    def update_langevin_positions(self, rows: Sequence[tuple[str, Any]], *, chunk: int = 100) -> int:
         """Write many ``langevin_position`` values, ``chunk`` facts per transaction.
 
         The same statement and the same encoding as ``update_fact(fact_id, {"langevin_position": p})``, which

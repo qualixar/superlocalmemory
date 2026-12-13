@@ -238,3 +238,24 @@ def test_what_was_computed_is_written_even_if_the_loop_stops_part_way(tmp_path, 
     except RuntimeError:
         pass
     assert db.execute(missing)[0][0] <= before - 2
+
+
+def test_positions_are_written_in_pieces_a_save_can_get_between(tmp_path, monkeypatch) -> None:
+    """500 rows in one transaction held the writer lock 1.3 s on a real store."""
+    db = _store(tmp_path / "g.db")
+    sizes: list = []
+    real = db._atomically
+
+    def counting(write):
+        before = len(statements)
+        real(write)
+        sizes.append(len(statements) - before)
+
+    statements: list = []
+    execute = db.execute
+    monkeypatch.setattr(db, "execute", lambda sql, params=(): (statements.append(sql), execute(sql, params))[1])
+    monkeypatch.setattr(db, "_atomically", counting)
+
+    db.update_langevin_positions([(f"f{i:04d}", [0.5] * 8) for i in range(250)])
+
+    assert sizes and max(sizes) <= 100

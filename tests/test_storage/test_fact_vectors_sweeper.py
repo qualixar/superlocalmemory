@@ -113,3 +113,16 @@ def test_the_scheduler_arms_the_tick_on_start_and_cancels_it_on_stop() -> None:
 
     assert "self._schedule_vector_tick()" in inspect.getsource(MaintenanceScheduler.start)
     assert "_vector_timer.cancel()" in inspect.getsource(MaintenanceScheduler.stop)
+
+
+def test_with_nothing_to_move_the_tick_never_takes_the_writer_lock(db, monkeypatch) -> None:
+    """The one-minute tick held it just to find there was nothing to do (seen: 1 s on a real store)."""
+    _Scheduler(db)._vector_move_pass()
+    taken: list = []
+    real = db.raw_connection
+    monkeypatch.setattr(db, "raw_connection", lambda: (taken.append(1), real())[1])
+
+    sched = _Scheduler(db)
+    sched._vector_move_pass()
+
+    assert taken == [] and sched.failing_steps() == {}
