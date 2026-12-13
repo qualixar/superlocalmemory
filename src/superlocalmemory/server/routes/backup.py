@@ -285,8 +285,10 @@ def configure_gdrive_client(request: Request, payload: GDriveClientConfig):
     if not CLOUD_AVAILABLE:
         raise HTTPException(status_code=501, detail="Cloud backup module not available")
     from superlocalmemory.infra.cloud_backup import _store_credential
-    _store_credential("gdrive_client_id", payload.client_id)
-    _store_credential("gdrive_client_secret", payload.client_secret)
+    if not (_store_credential("gdrive_client_id", payload.client_id)
+            and _store_credential("gdrive_client_secret", payload.client_secret)):
+        raise HTTPException(status_code=409, detail="The client details were not stored: this session "
+                                                    "cannot reach your login keychain.")
     return {"success": True, "message": "Google OAuth client configured"}
 @router.post("/api/backup/connect/gdrive")
 def connect_gdrive_route(request: Request, payload: GDriveConnectRequest):

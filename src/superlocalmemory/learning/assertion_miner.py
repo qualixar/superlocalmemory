@@ -47,8 +47,12 @@ import hashlib
 import logging
 import sqlite3
 from collections import Counter, defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+from superlocalmemory.storage.read_only import open_read_only
+from superlocalmemory.storage.write_lock import get_write_lock
 
 logger = logging.getLogger(__name__)
 
@@ -93,34 +97,60 @@ class AssertionMiner:
     def __init__(self, db_path: str | Path):
         self._db_path = str(db_path)
 
-    def mine(self, profile_id: str = "default") -> dict:
-        """Run all strategies. Returns created/updated/unchanged/suppressed."""
-        conn = sqlite3.connect(self._db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-        results: dict = {"created": 0, "reinforced": 0, "updated": 0,
-                         "unchanged": 0, "suppressed": 0, "strategies": {}}
-        strategies = (
-            ("tool_sequences", self._mine_tool_sequences),
-            ("corrections", self._mine_correction_patterns),
-            ("tool_preferences", self._mine_tool_preferences),
-            ("temporal", self._mine_temporal_patterns),
-            ("cross_project", self._promote_cross_project),
-        )
+    #: While a list, ``_upsert_assertion`` records what it would write instead of writing it.
+    _sink: list | None = None
+    _strategy = ""
+
+    def collect(self, conn: sqlite3.Connection, profile_id: str) -> list[dict]:
+        """What the four reading strategies would write, from a connection that need not be writable."""
+        self._sink = []
         try:
-            for name, strategy in strategies:
-                out = strategy(conn, profile_id)
-                results["strategies"][name] = out
-                for key in ("created", "updated", "unchanged", "suppressed"):
-                    results[key] += out.get(key, 0)
-                results["created"] += out.get("promoted", 0)
-            conn.commit()
+            for name, strategy in (
+                ("tool_sequences", self._mine_tool_sequences),
+                ("corrections", self._mine_correction_patterns),
+                ("tool_preferences", self._mine_tool_preferences),
+                ("temporal", self._mine_temporal_patterns),
+            ):
+                self._strategy = name
+                strategy(conn, profile_id)
+            return self._sink
+        finally:
+            self._sink = None
+
+    def store(self, conn: sqlite3.Connection, profile_id: str, rows: list[dict]) -> dict:
+        """Write collected rows, then promote across projects. The caller holds the writer lock and commits."""
+        results: dict = {"created": 0, "reinforced": 0, "updated": 0, "unchanged": 0, "suppressed": 0,
+                         "strategies": {name: {} for name in
+                                        ("tool_sequences", "corrections", "tool_preferences", "temporal")}}
+        for row in rows:
+            outcome = self._upsert_assertion(conn, profile_id, **row["assertion"])
+            tally = results["strategies"][row["strategy"]]
+            tally[outcome] = tally.get(outcome, 0) + 1
+        results["strategies"]["cross_project"] = self._promote_cross_project(conn, profile_id)
+        for out in results["strategies"].values():
+            for key in ("created", "updated", "unchanged", "suppressed"):
+                results[key] += out.get(key, 0)
+            results["created"] += out.get("promoted", 0)
+        results["reinforced"] = results["updated"]  # kept for callers; it now means "new evidence"
+        return results
+
+    def mine(self, profile_id: str = "default") -> dict:
+        """Run all strategies. Returns created/updated/unchanged/suppressed.
+
+        Reading and working out happen first, on a read-only connection; the writes follow in one short
+        transaction under the writer lock, so a save never waits for the mining.
+        """
+        try:
+            with closing(open_read_only(self._db_path)) as conn:
+                rows = self.collect(conn, profile_id)
+            with get_write_lock(self._db_path), closing(sqlite3.connect(self._db_path, timeout=10)) as conn:
+                conn.row_factory = sqlite3.Row
+                with conn:
+                    results = self.store(conn, profile_id, rows)
         except Exception as exc:
             logger.warning("Assertion mining failed: %s", exc)
-            results["error"] = str(exc)
-        finally:
-            conn.close()
-        # "reinforced" is kept for callers; it now means "new evidence".
-        results["reinforced"] = results["updated"]
+            return {"created": 0, "reinforced": 0, "updated": 0, "unchanged": 0, "suppressed": 0,
+                    "strategies": {}, "error": str(exc)}
         logger.info("Assertion mining: %d created, %d updated, %d unchanged",
                     results["created"], results["updated"], results["unchanged"])
         return results
@@ -321,6 +351,12 @@ class AssertionMiner:
         cap: float = AUTO_CONFIDENCE_CAP,
     ) -> str:
         """Create, update on NEW evidence, or leave alone. Never nudges."""
+        if self._sink is not None:
+            self._sink.append({"strategy": self._strategy, "assertion": {
+                "key": key, "trigger": trigger, "action": action, "category": category,
+                "evidence_count": evidence_count, "confidence": confidence, "project_path": project_path,
+                "source": source, "cap": cap}})
+            return "collected"
         now = datetime.now(timezone.utc).isoformat()
         aid = assertion_id(profile_id, project_path, key)
         base = min(cap, float(confidence))

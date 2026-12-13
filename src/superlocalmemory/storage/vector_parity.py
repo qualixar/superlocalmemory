@@ -45,6 +45,7 @@ from typing import Any, Iterable
 
 import numpy as np
 
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_projection import decode_embedding_array
 
 logger = logging.getLogger(__name__)
@@ -56,13 +57,16 @@ STALE_COSINE = 0.9999
 #: Ids looked up per query when checking Lance rows against SQLite.
 LOOKUP_CHUNK = 500
 
-_ROW_SQL = (
-    "SELECT af.fact_id, af.profile_id, af.embedding, fe.embedding, em.vec_rowid "
-    "FROM atomic_facts af "
-    "JOIN embedding_metadata em ON em.fact_id = af.fact_id AND em.profile_id = af.profile_id "
-    "JOIN fact_embeddings fe ON fe.rowid = em.vec_rowid AND fe.profile_id = af.profile_id "
-    "WHERE af.embedding IS NOT NULL"
-)
+def _row_sql(conn: Any) -> str:
+    """The canonical vector (side table first, inline as fallback) beside the index vector, per fact."""
+    expr = _fv.col_expr(conn, "embedding", table="af")
+    return (
+        f"SELECT af.fact_id, af.profile_id, {expr}, fe.embedding, em.vec_rowid "
+        "FROM atomic_facts af "
+        "JOIN embedding_metadata em ON em.fact_id = af.fact_id AND em.profile_id = af.profile_id "
+        "JOIN fact_embeddings fe ON fe.rowid = em.vec_rowid AND fe.profile_id = af.profile_id "
+        f"WHERE {expr} IS NOT NULL"
+    )
 
 OK, STALE, DIMENSION, UNUSABLE = "ok", "stale", "dimension", "unusable"
 
@@ -126,7 +130,7 @@ def scan_index(conn: sqlite3.Connection) -> IndexScan:
     """
     stale: list[StaleRow] = []
     dimension = unusable = 0
-    for fact_id, profile_id, raw, blob, rowid in conn.execute(_ROW_SQL + _visible(conn)):
+    for fact_id, profile_id, raw, blob, rowid in conn.execute(_row_sql(conn) + _visible(conn)):
         kind, _ = classify(raw, blob, str(fact_id))
         if kind == STALE:
             stale.append(StaleRow(str(fact_id), str(profile_id), int(rowid)))
@@ -149,7 +153,7 @@ def rewrite_stale(conn: sqlite3.Connection, rows: Iterable[StaleRow]) -> list[st
     visible = _visible(conn)
     for row in rows:
         found = conn.execute(
-            _ROW_SQL + " AND af.fact_id = ? AND em.vec_rowid = ?" + visible,
+            _row_sql(conn) + " AND af.fact_id = ? AND em.vec_rowid = ?" + visible,
             (row.fact_id, row.vec_rowid)).fetchone()
         if found is None:
             continue

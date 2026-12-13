@@ -53,7 +53,7 @@ MOVE    action_outcomes, association_edges, atomic_facts, bm25_tokens,
         entity_aliases,
         fact_access_log, fact_consolidations, fact_context, fact_hub_baseline, fact_origin,
         fact_importance, fact_outcome_score, fact_retention, fact_signatures,
-        fact_temporal_validity, fact_trust,
+        fact_temporal_validity, fact_trust, fact_vectors,
         feedback_records, import_run_items, import_runs, injection_deliveries,
         injection_receipts, injection_usage, judge_receipts,
         memories, memory_archive, memory_cues, memory_leases, need_turns,
@@ -70,8 +70,8 @@ DELETE  activation_cache, backup_destinations, behavioral_assertions,
         behavioral_patterns, community_summaries, compliance_audit,
         artifact_versions, compiled_pages, core_memory_blocks, cross_platform_sync_log,
         entity_communities,
-        entity_link_repair_undo, graph_generation, judge_certificate_starts,
-        judge_certificates, memory_kind_runs,
+        entity_link_repair_touched, entity_link_repair_undo, graph_generation,
+        judge_certificate_starts, judge_certificates, memory_kind_runs,
         memory_slots, mesh_events, mesh_locks, mesh_messages, mesh_peers, mesh_state,
         page_citations, pending_outcomes, persona_summary, proposal_sets, proposals,
         rbac_memberships,
@@ -129,6 +129,8 @@ DECISIONS: dict[str, tuple[str, str]] = {
     # rebuilds them for the target (it restarts when revisions vanish).
     "memory_leases": (MOVE, "source fingerprints of the moved facts"),
     "fact_trust": (MOVE, "class and taint go where the fact goes"),
+    "fact_vectors": (MOVE, "the cold vector columns of the moved facts (embedding, fisher_*), "
+                     "split out of atomic_facts by M086; only profile_id changes"),
     "fact_signatures": (MOVE, "the signature goes where the fact goes; only profile_id changes, "
                         "so signed_profile_id still names the profile the signature covers and "
                         "the daemon signs again for the new one after verifying the old"),
@@ -247,6 +249,8 @@ DECISIONS: dict[str, tuple[str, str]] = {
     "mesh_state": (DELETE, "live coordination"),
     "entity_link_repair_undo": (DELETE, "undo record of an entity link repair; it names "
                                         "the deleted profile's rows and cannot apply after"),
+    "entity_link_repair_touched": (DELETE, "ids an undone repair touched; they name the "
+                                           "deleted profile's rows"),
     # Created lazily by the feature that uses them, so only a store in use for a while
     # has them; unclassified, they refused every delete on such a store (#356).
     "memory_events": (DELETE, "the event bus's activity log (infra/event_bus.py): derived, "

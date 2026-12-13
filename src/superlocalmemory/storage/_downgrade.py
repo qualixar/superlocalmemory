@@ -140,6 +140,18 @@ def _blockers(learning_db: Path, memory_db: Path, target_schema: int) -> list[st
             if floor is None or int(floor) > target_schema:
                 problems.append(f"{migration.name} cannot be undone for version "
                                 f"{target_schema}")
+    # M086 is additive, but once the vectors have been moved out of atomic_facts the older build would see
+    # those memories with no vector at all. That is a fact about the data, so it is read from the data.
+    if target_schema < 86:
+        from superlocalmemory.storage import fact_vectors_move
+
+        moved = fact_vectors_move.moved_out(memory_db)
+        if moved < 0:
+            problems.append("the memory store could not be read to check where its vectors are; stop "
+                            "SuperLocalMemory and try again")
+        elif moved:
+            problems.append(f"{moved} memories keep their vectors in a table the older version does not read; "
+                            f"run `slm db restore-inline-vectors` first")
     return problems
 
 
@@ -170,6 +182,25 @@ def prepare_downgrade(*, target_schema: int = 51, requested_by: str, data_root: 
     )
 
     data_root, memory_db, learning_db = Path(data_root), Path(memory_db), Path(learning_db)
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    # The hold goes up BEFORE anything is checked, so the background mover cannot empty the columns the
+    # older version reads while the safety copy is being taken. It comes down again if this is refused.
+    holding = int(target_schema) < 86 and data_root.is_dir() and not mv.held(data_root)
+    if holding:
+        mv.hold(data_root)
+    try:
+        return _prepare_held(int(target_schema), requested_by, data_root, memory_db, learning_db, sm,
+                             _pre_migration_backup, InsufficientDiskSpaceError, SnapshotUnusableError)
+    except BaseException:
+        if holding:
+            mv.release(data_root)
+        raise
+
+
+def _prepare_held(target_schema: int, requested_by: str, data_root: Path, memory_db: Path, learning_db: Path,
+                  sm: Any, _pre_migration_backup: Any, InsufficientDiskSpaceError: type,
+                  SnapshotUnusableError: type) -> DowngradeReport:
     problems = _blockers(learning_db, memory_db, int(target_schema))
     if problems:
         raise DowngradeRefusedError("Going back is not safe for this store: "
@@ -210,9 +241,12 @@ def prepare_downgrade(*, target_schema: int = 51, requested_by: str, data_root: 
 
 def cancel_downgrade(data_root: Path) -> bool:
     """Drop the marker; the next start stamps the store as current again."""
+    from superlocalmemory.storage import fact_vectors_move
+
     marker = Path(data_root) / DOWNGRADE_MARKER
+    held = fact_vectors_move.release(data_root)  # the person stays: the sweeper may move vectors out again
     if not marker.exists():
-        return False
+        return held  # vectors were put back, but the preparation itself was never run
     marker.unlink()
     return True
 
@@ -241,6 +275,9 @@ def downgrade_hold_active(data_root: Path) -> bool:
         and marker.get("last_version_mtime_ns") == seen["last_version_mtime_ns"])
     if not holds:
         marker_path.unlink(missing_ok=True)
+        from superlocalmemory.storage import fact_vectors_move
+
+        fact_vectors_move.release(Path(data_root))  # else the mover would stand down for ever
         logger.info("[SLM] Prepare-to-go-back no longer applies (another version ran); "
                     "the store is stamped as current again.")
     return holds

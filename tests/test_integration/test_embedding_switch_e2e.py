@@ -325,7 +325,8 @@ def _recall_is_served_throughout_a_switch_and_flips_once_at_activation(lane):
           f"{max(t for t, _c, _w in seen):.3f}s, activation stats {job.get('stats', {})}")
     assert lane.vec_dimension() == 384
     assert {r[0] for r in lane.rows("SELECT model_name FROM embedding_metadata")} == {"stub-new"}
-    gamma = lane.rows("SELECT embedding FROM atomic_facts WHERE content LIKE ?",
+    gamma = lane.rows("SELECT COALESCE(v.embedding, f.embedding) FROM atomic_facts f "  # side first, as the
+                      "LEFT JOIN fact_vectors v ON v.fact_id = f.fact_id WHERE f.content LIKE ?",  # product reads
                       (f"%GAMMA{RUN}%",))
     assert gamma and len(gamma[0][0]) == 384 * 4, "the memory saved mid-switch has no new vector"
     health = lane.daemon.request("GET", "/health")[1]

@@ -234,6 +234,26 @@ def test_only_the_last_few_versions_of_a_key_are_kept(store) -> None:
         versions.KEEP_LAST * len(ids))
 
 
+def test_full_diagnostics_does_not_change_how_many_versions_are_kept(store, monkeypatch) -> None:
+    """Retention is rollback depth, not bookkeeping: 5 per key (3 for scenes) at BOTH levels.
+
+    ``diagnostics.level = full`` keeps more diagnostics, never more history of a derived
+    artifact, and there is no ``artifact_versions_keep`` item to raise it.
+    """
+    from superlocalmemory.core.config import DiagnosticsConfig, resolve_diagnostics
+
+    monkeypatch.setenv("SLM_DIAGNOSTICS_LEVEL", "full")
+    monkeypatch.setenv("SLM_DIAGNOSTICS_ARTIFACT_VERSIONS_KEEP", "0")
+    assert not hasattr(resolve_diagnostics({"artifact_versions_keep": 0}), "artifact_versions_keep")
+    assert "artifact_versions_keep" not in DiagnosticsConfig().as_dict()
+    db, ids = store
+    for n in range(versions.KEEP_LAST + 3):
+        db.store_core_block(f"b{n}", PROFILE, "user_profile", f"text {n}", json.dumps(ids), 6)
+    assert len(versions_of(db, "core_block")) == versions.KEEP_LAST == 5
+    assert versions.SCENE_KEEP_LAST == 3
+    assert versions.ARTIFACTS["scene"].keep_last == 3
+
+
 def test_a_version_restores_exactly_and_keeps_the_row_it_replaces(store) -> None:
     db, ids = store
     db.store_core_block("b1", PROFILE, "user_profile", "old text", json.dumps(ids), 8)

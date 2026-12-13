@@ -16,6 +16,7 @@ import json
 import logging
 import os
 import tempfile
+from collections.abc import Mapping
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
@@ -1366,6 +1367,280 @@ def load_deployment_config(
             config_toml_path, exc,
         )
         return DEPLOYMENT_ENTERPRISE
+
+
+# ---------------------------------------------------------------------------
+# Diagnostics Config (4.2.37)
+# ---------------------------------------------------------------------------
+#
+# One switch, ``diagnostics.level``, decides how much bookkeeping a store keeps.
+# ``standard`` (the default) keeps everything recall and remember READ and drops
+# what is redundant or purely diagnostic; ``full`` keeps all of it, as 4.2.36
+# did. Named overrides change one item and leave the rest on the level.
+#
+# Where it is set, highest first: ``SLM_DIAGNOSTICS_LEVEL`` /
+# ``SLM_DIAGNOSTICS_<ITEM>`` in the environment, then the ``diagnostics``
+# section of config.json, then the level's own value. Anything unreadable falls
+# back to the next source and, for the level itself, to ``standard``: a typo
+# never turns heavier bookkeeping on (nor, for an item, loosens a limit).
+#
+# Writers read it through :func:`load_diagnostics_config`, which re-reads the
+# file only when its modification time changes, so asking on every save is one
+# ``stat`` call.
+
+DIAGNOSTICS_LEVELS = ("standard", "full")
+_DIAGNOSTICS_ENV = "SLM_DIAGNOSTICS_"
+_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR")
+
+
+@dataclass(frozen=True)
+class DiagnosticsConfig:
+    """What bookkeeping this store keeps, resolved from level + overrides.
+
+    A ``0`` in a count means "no limit" (``log_cap_mb``) or "never"
+    (``tool_events_slim_days``). Derived-artifact history (``compiler/versions``:
+    5 per key, 3 for scenes) is rollback depth, not bookkeeping, so it has no item here.
+    """
+
+    level: str = "standard"
+    #: ``fact``: lineage only for facts (recall reads it). ``all``: every kind.
+    lineage_scope: str = "fact"
+    #: Days after which a tool event's long text is emptied; 0 = never.
+    tool_events_slim_days: int = 30
+    #: Days after which a repair's undo rows are deleted (they stay in memory.db until
+    #: then; the backup taken before the repair is the way back afterwards); 0 = never.
+    undo_expiry_days: int = 14
+    #: ``security``: erasure, delete, permission change, export. ``all``: everything.
+    audit_scope: str = "security"
+    log_level: str = "WARNING"
+    #: ``on_change``: the periodic health line only when it differs. ``always``.
+    log_health_line: str = "on_change"
+    #: Total size cap over the logs folder in MB; 0 = rotation only.
+    log_cap_mb: int = 50
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+_DIAGNOSTICS_PRESETS: dict[str, DiagnosticsConfig] = {
+    "standard": DiagnosticsConfig(),
+    "full": DiagnosticsConfig(
+        level="full", lineage_scope="all", tool_events_slim_days=0,
+        undo_expiry_days=90,
+        audit_scope="all", log_level="INFO", log_health_line="always", log_cap_mb=0,
+    ),
+}
+
+
+def _choice(*allowed: str):
+    def check(value: object) -> str | None:
+        text = value.strip() if isinstance(value, str) else ""
+        text = text.upper() if allowed == _LOG_LEVELS else text.lower()
+        return text if text in allowed else None
+    return check
+
+
+def _whole_number(value: object) -> int | None:
+    if isinstance(value, bool):
+        return None
+    try:
+        number = int(value)  # type: ignore[call-overload]
+    except (TypeError, ValueError):
+        return None
+    return number if number >= 0 else None
+
+
+#: item name -> how a value for it is validated (a ``None`` result = unusable).
+_DIAGNOSTICS_ITEMS = {
+    "lineage_scope": _choice("fact", "all"),
+    "tool_events_slim_days": _whole_number,
+    "undo_expiry_days": _whole_number,
+    "audit_scope": _choice("security", "all"),
+    "log_level": _choice(*_LOG_LEVELS),
+    "log_health_line": _choice("on_change", "always"),
+    "log_cap_mb": _whole_number,
+}
+
+
+def resolve_diagnostics(section: object, environ: Mapping[str, str] | None = None,
+                        ) -> DiagnosticsConfig:
+    """Level and overrides from the environment, then ``section``, then the level."""
+    env = os.environ if environ is None else environ
+    fields = section if isinstance(section, dict) else {}
+    level = "standard"
+    for raw in (env.get(_DIAGNOSTICS_ENV + "LEVEL"), fields.get("level")):
+        picked = _choice(*DIAGNOSTICS_LEVELS)(raw)
+        if picked is not None:
+            level = picked
+            break
+    resolved = _DIAGNOSTICS_PRESETS[level].as_dict()
+    for item, check in _DIAGNOSTICS_ITEMS.items():
+        for raw in (env.get(_DIAGNOSTICS_ENV + item.upper()), fields.get(item)):
+            if raw is None:
+                continue
+            value = check(raw)
+            if value is not None:
+                resolved[item] = value
+                break
+    return DiagnosticsConfig(**resolved)
+
+
+_SECTION_CACHE: dict[tuple[str, str], tuple[int, int, dict]] = {}
+
+
+def _json_section(path: Path, name: str) -> dict:
+    """The ``name`` object of the JSON file ``path``, re-read only when the file changed."""
+    key = (str(path), name)
+    try:
+        stat = path.stat()
+    except OSError:
+        _SECTION_CACHE.pop(key, None)
+        return {}
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _SECTION_CACHE.get(key)
+    if cached is not None and cached[:2] == stamp:
+        return cached[2]
+    section: dict = {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        found = data.get(name) if isinstance(data, dict) else None
+        section = dict(found) if isinstance(found, dict) else {}
+    except (OSError, ValueError):
+        section = {}
+    _SECTION_CACHE[key] = (*stamp, section)
+    return section
+
+
+def _diagnostics_section(path: Path) -> dict:
+    """The ``diagnostics`` object of ``path``, re-read only when the file changed."""
+    return _json_section(path, "diagnostics")
+
+
+def config_flag(section: str, key: str, default: object = None, base_dir: Path | str | None = None) -> object:
+    """One value of ``config.json``'s ``section`` (for example ``reranker.inline_respawn``).
+
+    Cheap enough for a request path (the file is re-read only when it changes). Never raises:
+    an unreadable file means ``default``. Environment overrides are the caller's business.
+    """
+    try:
+        root = Path(base_dir) if base_dir is not None else _runtime_base_dir()
+        return _json_section(root / "config.json", section).get(key, default)
+    except Exception:  # noqa: BLE001 - a flag read must never break a request
+        return default
+
+
+def load_diagnostics_config(base_dir: Path | str | None = None) -> DiagnosticsConfig:
+    """This store's diagnostics settings. Never raises: unreadable means ``standard``."""
+    try:
+        root = Path(base_dir) if base_dir is not None else _runtime_base_dir()
+        return resolve_diagnostics(_diagnostics_section(root / "config.json"))
+    except Exception as exc:  # noqa: BLE001 - bookkeeping must never stop a save
+        logger.warning("diagnostics config unreadable (%s); using standard", exc)
+        return _DIAGNOSTICS_PRESETS["standard"]
+
+
+def diagnostics_for_db(db: object) -> DiagnosticsConfig:
+    """The settings of the store ``db`` belongs to (its folder's config.json).
+
+    A database handle that does not say where it lives (a bare ``sqlite3``
+    connection) is read against the process's own data root.
+    """
+    path = getattr(db, "db_path", None)
+    try:
+        return load_diagnostics_config(Path(path).parent if path else None)
+    except TypeError:
+        return load_diagnostics_config()
+
+
+# ---------------------------------------------------------------------------
+# Background worker (4.2.37): the one low-priority process for work that is not a live request
+# ---------------------------------------------------------------------------
+#
+# Where it is set, highest first: ``SLM_BACKGROUND_PROCESS=0|1`` in the environment, then the
+# ``background`` section of config.json, then the default: ON where the machine has 8 GB of RAM or
+# more and is not Windows, otherwise OFF (jobs then run on a thread inside the daemon, exactly as in
+# 4.2.36). Anything unreadable falls back to the next source; a typo never switches the process on.
+
+_BACKGROUND_ENV = "SLM_BACKGROUND_PROCESS"
+_BACKGROUND_MIN_RAM_GB = 8.0
+BACKGROUND_DEFAULT_MAX_RSS_MB = 1200
+_BACKGROUND_MIN_RSS_MB = 256
+_TRUE_WORDS = frozenset({"1", "true", "yes", "on"})
+_FALSE_WORDS = frozenset({"0", "false", "no", "off"})
+
+
+@dataclass(frozen=True)
+class BackgroundConfig:
+    """Whether the background process runs, how much memory it may hold, and which job families are on.
+
+    ``jobs`` holds only what was set explicitly (``background.jobs.<family>`` in config.json); a family
+    that is not named there follows its own default (``JobFamily.default_on``).
+    """
+
+    process: bool = False
+    max_rss_mb: int = BACKGROUND_DEFAULT_MAX_RSS_MB
+    jobs: Mapping[str, bool] = field(default_factory=dict)
+
+    def job_enabled(self, name: str) -> bool:
+        if name in self.jobs:
+            return bool(self.jobs[name])
+        try:
+            from superlocalmemory.core.bgworker import registry
+
+            registry.load_builtin()
+            return registry.get(name).default_on
+        except Exception:  # noqa: BLE001 - an unknown family is off
+            return False
+
+
+def _word_flag(value: object) -> bool | None:
+    if isinstance(value, bool):
+        return value
+    text = str(value).strip().lower() if value is not None else ""
+    if text in _TRUE_WORDS:
+        return True
+    return False if text in _FALSE_WORDS else None
+
+
+def _background_process_default() -> bool:
+    import sys
+
+    if sys.platform == "win32":
+        return False
+    try:
+        import psutil
+
+        return psutil.virtual_memory().total / 1024 ** 3 >= _BACKGROUND_MIN_RAM_GB
+    except Exception:  # noqa: BLE001 - RAM unknown: keep the 4.2.36 behaviour
+        return False
+
+
+def resolve_background(section: object, environ: Mapping[str, str] | None = None) -> BackgroundConfig:
+    """The environment, then ``section`` (the ``background`` object of config.json), then the default."""
+    env = os.environ if environ is None else environ
+    fields = section if isinstance(section, dict) else {}
+    process = _word_flag(env.get(_BACKGROUND_ENV))
+    if process is None:
+        process = _word_flag(fields.get("process"))
+    if process is None:
+        process = _background_process_default()
+    limit = _whole_number(fields.get("max_rss_mb"))
+    if limit is None or limit < _BACKGROUND_MIN_RSS_MB:  # a budget below this would drain the worker constantly
+        limit = BACKGROUND_DEFAULT_MAX_RSS_MB
+    jobs = fields.get("jobs")
+    explicit = {str(name): flag for name, raw in (jobs.items() if isinstance(jobs, dict) else ())
+                if (flag := _word_flag(raw)) is not None}
+    return BackgroundConfig(process=bool(process), max_rss_mb=limit, jobs=explicit)
+
+
+def load_background_config(base_dir: Path | str | None = None) -> BackgroundConfig:
+    """This store's background-worker settings. Never raises: unreadable means the defaults."""
+    try:
+        root = Path(base_dir) if base_dir is not None else _runtime_base_dir()
+        return resolve_background(_json_section(root / "config.json", "background"))
+    except Exception as exc:  # noqa: BLE001 - settings must never stop the daemon from starting
+        logger.warning("background config unreadable (%s); using the defaults", exc)
+        return resolve_background({})
 
 
 # ---------------------------------------------------------------------------

@@ -18,6 +18,8 @@ import sys
 from argparse import Namespace
 from pathlib import Path
 
+from superlocalmemory.storage import fact_vectors as _fv
+
 logger = logging.getLogger(__name__)
 
 
@@ -131,14 +133,18 @@ def _cmd_db_dispatch(args: Namespace) -> None:
         if rc:
             sys.exit(rc)
         return
-    if sub in ("restore-points", "restore", "prepare-downgrade", "fidelity", "integrity", "repair",
-               "repair-entities"):
-        from superlocalmemory.cli import fidelity_cmd, integrity_cmd, upgrade_cmd
-        handler = {"restore-points": upgrade_cmd.cmd_db_restore_points,
+    if sub in ("restore-points", "restore", "prepare-downgrade", "restore-inline-vectors", "fidelity",
+               "integrity", "repair", "repair-entities", "size", "vacuum", "prune-lineage", "backfill-lineage"):
+        from superlocalmemory.cli import compaction_cmd, fidelity_cmd, integrity_cmd, upgrade_cmd
+        handler = {"size": compaction_cmd.cmd_db_size, "vacuum": compaction_cmd.cmd_db_vacuum,
+                   "prune-lineage": compaction_cmd.cmd_db_prune_lineage,
+                   "backfill-lineage": compaction_cmd.cmd_db_backfill_lineage,
+                   "restore-points": upgrade_cmd.cmd_db_restore_points,
                    "restore": upgrade_cmd.cmd_db_restore, "fidelity": fidelity_cmd.cmd_db_fidelity,
                    "integrity": integrity_cmd.cmd_db_integrity, "repair": integrity_cmd.cmd_db_repair,
                    "repair-entities": integrity_cmd.cmd_db_repair_entities,
-                   "prepare-downgrade": upgrade_cmd.cmd_db_prepare_downgrade}[sub]
+                   "prepare-downgrade": upgrade_cmd.cmd_db_prepare_downgrade,
+                   "restore-inline-vectors": upgrade_cmd.cmd_db_restore_inline_vectors}[sub]
         rc = handler(args)
         if rc:
             sys.exit(rc)
@@ -2985,7 +2991,7 @@ def cmd_health(args: Namespace) -> None:
             with memory_read(db_path) as conn:
                 row = conn.execute(
                     "SELECT COUNT(*), "
-                    "SUM(CASE WHEN fisher_mean IS NOT NULL THEN 1 ELSE 0 END), "
+                    f"SUM(CASE WHEN {_fv.col_expr(conn, 'fisher_mean')} IS NOT NULL THEN 1 ELSE 0 END), "
                     "SUM(CASE WHEN langevin_position IS NOT NULL THEN 1 ELSE 0 END) "
                     "FROM atomic_facts WHERE profile_id = ?",
                     (config.active_profile,),
@@ -3751,25 +3757,6 @@ def _cmd_doctor_checks(args: Namespace, state: dict) -> None:
         _check("Learning deps", "WARN", f"lightgbm installed but broken: {exc}",
                "brew install libomp && pip install --force-reinstall lightgbm")
 
-    _stage("Performance deps")
-    # 6. Performance deps
-    # v3.4.43: diskcache removed from this check — it was a phantom dependency
-    # (declared in pyproject.toml but never imported anywhere in src/ or tests/).
-    # Dropping it closes CVE-2025-69872 (pickle deserialization RCE) without any
-    # behavior change. orjson remains a real performance dep.
-    perf_ok = []
-    for mod in ["orjson"]:
-        try:
-            __import__(mod)
-            perf_ok.append(mod)
-        except Exception:  # dependency import may fail after module discovery
-            pass
-    if perf_ok:
-        _check("Performance deps", "PASS", "orjson")
-    else:
-        _check("Performance deps", "WARN", "Missing: orjson",
-               "pip install orjson")
-
     _stage("Embedding worker")
     # 7. Embedding worker functional test — skipped under --quick.
     if quick:
@@ -4035,6 +4022,23 @@ def _cmd_doctor_checks(args: Namespace, state: dict) -> None:
         except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
             _check("QJL sketches", "WARN", f"could not inspect QJL sketches: {exc}",
                    "Run `slm quantize --dry-run --json`")
+
+    if db_path.exists():
+        try:
+            from superlocalmemory.cli.doctor_storage import space_finding
+
+            _check("Storage space", *space_finding(db_path))
+        except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
+            _check("Storage space", "WARN", f"could not measure the memory store: {exc}")
+
+    try:
+        from superlocalmemory.cli.doctor_background import current_finding
+
+        row = current_finding()
+        if row is not None:
+            _check("Background worker", *row)
+    except Exception as exc:  # noqa: BLE001 - report unavailable diagnostics
+        _check("Background worker", "WARN", f"could not ask the daemon: {exc}")
 
     _stage("PEP 668 / Install method")
     # 11. PEP 668 advisory (only for the system Python; a venv is exempt)

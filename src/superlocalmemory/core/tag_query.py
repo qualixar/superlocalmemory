@@ -84,7 +84,7 @@ def recent_fetch(db: Any, profile_id: str, ids: frozenset[str]) -> FetchFn:
             f"{db.visible_fact_clause()} ORDER BY created_at DESC LIMIT ?",
             (profile_id, _ids_param(ids), int(limit)),
         )
-        return [db._row_to_fact(r) for r in rows]
+        return db._rows_to_facts(rows)
 
     return fetch
 
@@ -110,7 +110,7 @@ def search_fetch(db: Any, query: str, profile_id: str, ids: frozenset[str]) -> F
             f"{db.current_fact_clause('f')} ORDER BY fts.rank LIMIT ?",
             (match_expr, profile_id, _ids_param(ids), int(limit)),
         )
-        return [db._row_to_fact(r) for r in rows]
+        return db._rows_to_facts(rows)
 
     return fetch
 

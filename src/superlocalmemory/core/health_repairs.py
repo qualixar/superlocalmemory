@@ -361,8 +361,11 @@ def undo_action(engine, run_id):
     if rows and rows[0]['status'] != 'completed':
         raise ValueError('That is not a run that changed anything.')
     if rows and rows[0]['native_run_id']:
-        from superlocalmemory.storage.entity_link_repair_apply import undo
-        result = _native_total(undo(db.db_path, rows[0]['native_run_id']))
+        from superlocalmemory.storage.entity_link_repair_apply import UndoRefused, undo
+        try:
+            result = _native_total(undo(db.db_path, rows[0]['native_run_id']))
+        except UndoRefused as exc:  # e.g. its undo record expired: a named 422, not a 500
+            raise ValueError(str(exc)) from None
         db.execute("UPDATE enrichment_runs SET status='undone',updated_at=? WHERE run_id=?",
                    (now(), run_id))
     else:

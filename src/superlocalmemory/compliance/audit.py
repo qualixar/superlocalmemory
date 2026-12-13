@@ -36,6 +36,15 @@ attacker who controls both files.
 
 The audit chain uses its OWN sqlite3 connection (not shared DB manager)
 for independence — audit must survive even if the main DB is corrupted.
+
+**What is recorded (4.2.37).** ``diagnostics.level = full`` records every
+operation, as before. At ``standard`` (the default) the chain records security
+events only: erasure, delete, permission or consent change, export
+(:func:`is_security_operation`); the per-save, per-recall and per-update entries
+are what made it the largest file of a small store. The ``audit`` deployment
+flag now decides the same thing: ``audit = false`` keeps security events only
+at any level, and an enterprise install with ``audit`` on records everything,
+because "audit enabled" is what that preset promises.
 """
 
 from __future__ import annotations
@@ -86,6 +95,69 @@ CREATE TABLE IF NOT EXISTS audit_anchor_state (
     created_at TEXT NOT NULL
 );
 """
+
+#: Operations that are security events, by exact name or prefix. Everything else
+#: (save, recall, update, skill evolution, operator notes) is routine.
+_SECURITY_EXACT = frozenset({"delete", "erase", "export"})
+_SECURITY_PREFIXES = ("gdpr_erase", "gdpr_export", "projection_erase", "delete_", "erase_",
+                      "export_", "access.", "consent.", "permission", "rbac", "ops_resolve:")
+
+
+def is_security_operation(operation: str) -> bool:
+    """Whether ``operation`` is erasure, delete, a permission/consent change or an export."""
+    name = str(operation or "")
+    return name in _SECURITY_EXACT or name.startswith(_SECURITY_PREFIXES)
+
+
+_DEPLOYMENT_CACHE: dict[str, tuple[int, int, Any]] = {}
+
+
+def _deployment_for(base: Path) -> Any:
+    """The ``[deployment]`` policy next to this chain, re-read only when the file changes."""
+    from superlocalmemory.core.config import load_deployment_config
+
+    path = base / "config.toml"
+    try:
+        stat = path.stat()
+    except OSError:
+        return load_deployment_config(path)
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _DEPLOYMENT_CACHE.get(str(path))
+    if cached is None or cached[:2] != stamp:
+        cached = (*stamp, load_deployment_config(path))
+        _DEPLOYMENT_CACHE[str(path)] = cached
+    return cached[2]
+
+
+_CONFIG_READABLE_CACHE: dict[str, tuple[int, int, bool]] = {}
+
+
+def _config_file_unreadable(base: Path) -> bool:
+    """Whether ``config.json`` exists but cannot be read as a JSON object.
+
+    The diagnostics loader treats such a file as "no settings", i.e. ``standard``. For
+    the audit chain that would turn a damaged file into dropped evidence, so a file that
+    is there and cannot be read makes the chain record everything. A missing file is
+    just the default. Re-read only when the file changes.
+    """
+    path = base / "config.json"
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    cached = _CONFIG_READABLE_CACHE.get(str(path))
+    if cached is not None and cached[:2] == stamp:
+        return cached[2]
+    try:
+        unreadable = not isinstance(json.loads(path.read_text(encoding="utf-8")), dict)
+    except (OSError, ValueError):
+        unreadable = True
+    _CONFIG_READABLE_CACHE[str(path)] = (*stamp, unreadable)
+    return unreadable
+
 
 #: The hash version new entries are written with.
 HASH_VERSION = 2
@@ -154,10 +226,16 @@ class AuditChain:
     """
 
     def __init__(self, db_path: Optional[Union[str, Path]] = None, *,
-                 read_only: bool = False) -> None:
+                 read_only: bool = False, scoped: bool = False) -> None:
         """``read_only`` opens an existing file with ``mode=ro`` and changes nothing (not the
         schema, not the anchor, not permissions): for ``slm doctor``, which must not alter
-        what it checks. Only verification and queries work on such a chain."""
+        what it checks. Only verification and queries work on such a chain.
+
+        ``scoped`` makes :meth:`log` keep only what this installation's policy keeps
+        (``diagnostics.level`` and the ``audit`` deployment flag; see the module note).
+        The engine's per-save, per-recall and per-update hooks open the chain this way;
+        a chain opened without it records everything it is told to, as before."""
+        self._scoped = bool(scoped)
         self._read_only = bool(read_only and db_path)
         self._db_path = str(db_path) if db_path else ":memory:"
         self._is_memory = self._db_path == ":memory:"
@@ -382,6 +460,26 @@ class AuditChain:
     # Public API
     # ------------------------------------------------------------------
 
+    def records(self, operation: str) -> bool:
+        """Whether this chain keeps ``operation`` (see the module note on scope)."""
+        if not self._scoped or self._is_memory or is_security_operation(operation):
+            return True
+        base = Path(self._db_path).parent
+        try:
+            deployment = _deployment_for(base)
+            if not deployment.audit:
+                return False
+            if deployment.is_enterprise:
+                return True
+            from superlocalmemory.core.config import load_diagnostics_config
+
+            if _config_file_unreadable(base):
+                return True
+            return load_diagnostics_config(base).audit_scope == "all"
+        except Exception as exc:  # noqa: BLE001 - an unreadable policy never narrows the audit
+            logger.warning("audit scope unreadable (%s); recording %s", exc, operation)
+            return True
+
     def log(
         self,
         operation: str,
@@ -400,8 +498,11 @@ class AuditChain:
             metadata: Additional metadata dict (optional).
 
         Returns:
-            The SHA-256 event hash for this entry.
+            The SHA-256 event hash for this entry, or ``""`` when this is a scoped
+            chain whose policy does not keep ``operation`` (nothing is written then).
         """
+        if not self.records(operation):
+            return ""
         with self._lock:
             conn = self._get_conn()
             try:

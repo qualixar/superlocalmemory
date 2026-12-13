@@ -38,10 +38,10 @@ BATCH = 512
 
 
 def _pending(conn: Any, after: int) -> list[tuple[int, str, bytes]]:
-    twin = slots.next_name("embedding")
+    twin = slots.next_expr(conn, "embedding", "f")
     return [(int(r[0]), str(r[1]), r[2]) for r in conn.execute(
-        f"SELECT f.rowid, f.fact_id, f.{twin} FROM atomic_facts f WHERE f.rowid > ? "
-        f"AND f.{twin} IS NOT NULL AND NOT EXISTS "
+        f"SELECT f.rowid, f.fact_id, {twin} FROM atomic_facts f WHERE f.rowid > ? "
+        f"AND {twin} IS NOT NULL AND NOT EXISTS "
         f"(SELECT 1 FROM {sp.NEXT_HUB} h WHERE h.fact_id = f.fact_id) "
         "ORDER BY f.rowid LIMIT ?", (after, BATCH))]
 

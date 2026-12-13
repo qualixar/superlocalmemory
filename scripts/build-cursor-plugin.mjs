@@ -101,6 +101,10 @@ function sortedJson(obj) {
   return JSON.stringify(sort(obj), null, 2) + '\n';
 }
 
+/** pyproject's requires-python (guarded in tests/test_plugin). uvx picks an
+ *  interpreter before it reads the package's upper bound, so it must be named. */
+export const PYTHON_RANGE = '>=3.12,<3.15';
+
 /** The package spec uvx installs: always this release, never "latest". */
 export function packagePin(manifest) {
   return `superlocalmemory==${manifest.version}`;
@@ -111,7 +115,7 @@ export function renderCursorMcpJson(manifest) {
     mcpServers: {
       superlocalmemory: {
         command: 'uvx',
-        args: ['--from', packagePin(manifest), 'slm', 'mcp'],
+        args: ['--python', PYTHON_RANGE, '--from', packagePin(manifest), 'slm', 'mcp'],
         env: { ...CURSOR_SERVER_ENV },
       },
     },

@@ -15,6 +15,7 @@ from superlocalmemory.core.transactions.owners import (
     OwnerResult,
 )
 from superlocalmemory.core.transactions.service import MemoryTransactionService
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import decode_embedding
 
 REQUIRED_ADMISSION_OWNERS: tuple[str, ...] = ("bm25", "temporal", "vector")
@@ -403,9 +404,10 @@ class VectorOwner(_FactScopedOwner):
         """
         if not context.fact_ids:
             return set()
+        vector = _fv.col_expr(self._db, "embedding")
         rows = self._db.execute(
             f"SELECT fact_id FROM atomic_facts WHERE profile_id = ? "
-            f"AND embedding IS NOT NULL AND embedding != '' "
+            f"AND {vector} IS NOT NULL AND {vector} != '' "
             f"AND fact_id IN ({_placeholders(len(context.fact_ids))})",
             (context.profile_id, *context.fact_ids),
         )
@@ -469,7 +471,8 @@ class VectorOwner(_FactScopedOwner):
         if not candidates:
             return {}
         rows = self._db.execute(
-            f"SELECT fact_id, embedding FROM atomic_facts WHERE profile_id = ? "
+            f"SELECT fact_id, {_fv.col_expr(self._db, 'embedding')} AS embedding "
+            f"FROM atomic_facts WHERE profile_id = ? "
             f"AND fact_id IN ({_placeholders(len(candidates))})",
             (context.profile_id, *candidates),
         )
@@ -533,7 +536,8 @@ class VectorOwner(_FactScopedOwner):
         if not self._store_available():
             return False
         rows = self._db.execute(
-            "SELECT embedding FROM atomic_facts WHERE fact_id = ? AND profile_id = ?",
+            f"SELECT {_fv.col_expr(self._db, 'embedding')} AS embedding "
+            f"FROM atomic_facts WHERE fact_id = ? AND profile_id = ?",
             (fact_id, context.profile_id),
         )
         if not rows:

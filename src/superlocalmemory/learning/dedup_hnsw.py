@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from superlocalmemory.core.ram_lock import ram_reservation
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import decode_embedding
 from superlocalmemory.storage.json_columns import load_json_column
 
@@ -251,7 +252,7 @@ class HnswDeduplicator:
         try:
             cursor = conn.execute(
                 "SELECT fact_id, content, canonical_entities_json, "
-                "       embedding, importance, confidence, created_at "
+                f"       {_fv.col_expr(conn, 'embedding')} AS embedding, importance, confidence, created_at "
                 "FROM atomic_facts "
                 "WHERE profile_id = ? "
                 "  AND (archive_status IS NULL OR archive_status = 'live') "

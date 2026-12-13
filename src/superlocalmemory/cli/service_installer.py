@@ -80,6 +80,9 @@ def _macos_plist_content() -> str:
         "RunAtLoad": True,
         "KeepAlive": {"SuccessfulExit": False},
         "ThrottleInterval": 30,
+        # Without this launchd slows the job's disk reads about seventy times
+        # (server/launchd_priority.py).
+        "ProcessType": "Interactive",
         "StandardOutPath": str(log),
         "StandardErrorPath": str(err_log),
         "EnvironmentVariables": {

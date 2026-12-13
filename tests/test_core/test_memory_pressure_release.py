@@ -214,6 +214,8 @@ def test_a_released_reranker_stays_released_while_the_machine_is_pressed(
     pid = rr._worker_proc.pid
     pressed = {"on": True}
     monkeypatch.setattr(mod, "_memory_pressed", lambda: pressed["on"])
+    # 4.2.37: the re-arm waits for a calm period after pressure was last seen (no flapping); shorten it here.
+    monkeypatch.setattr(mod, "_REARM_CALM_SECONDS", 0.3)
     os.kill(pid, signal.SIGKILL)  # the monitor released it
     rr._worker_proc.wait(timeout=5)
     for _ in range(3):

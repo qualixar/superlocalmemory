@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import encode_embedding
 
 if TYPE_CHECKING:
@@ -452,13 +453,14 @@ def _count_null_embeddings(
     all_profiles: bool,
 ) -> int:
     """Return count of atomic_facts rows with NULL embedding."""
+    expr = _fv.col_expr(db, "embedding")
     if all_profiles:
         rows = db.execute(
-            "SELECT count(*) AS c FROM atomic_facts WHERE embedding IS NULL",
+            f"SELECT count(*) AS c FROM atomic_facts WHERE {expr} IS NULL",
         )
     else:
         rows = db.execute(
-            "SELECT count(*) AS c FROM atomic_facts WHERE embedding IS NULL AND profile_id = ?",
+            f"SELECT count(*) AS c FROM atomic_facts WHERE {expr} IS NULL AND profile_id = ?",
             (profile_id,),
         )
     return int(rows[0]["c"]) if rows else 0
@@ -517,15 +519,16 @@ def backfill_missing_embeddings(
     # ------------------------------------------------------------------
     # 1. Fetch all NULL-embedding facts (cheap query; only reads IDs + content)
     # ------------------------------------------------------------------
+    expr = _fv.col_expr(db, "embedding")
     if all_profiles:
         rows = db.execute(
             "SELECT fact_id, content, profile_id FROM atomic_facts "
-            "WHERE embedding IS NULL ORDER BY created_at",
+            f"WHERE {expr} IS NULL ORDER BY created_at",
         )
     else:
         rows = db.execute(
             "SELECT fact_id, content, profile_id FROM atomic_facts "
-            "WHERE embedding IS NULL AND profile_id = ? ORDER BY created_at",
+            f"WHERE {expr} IS NULL AND profile_id = ? ORDER BY created_at",
             (profile_id,),
         )
 

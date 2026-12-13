@@ -62,9 +62,9 @@ def _recompute_entity_communities(
     """
     result: dict[str, int] = {"entity_count": 0, "community_count": 0}
     try:
-        from superlocalmemory.core.entity_community import EntityCommunityBuilder
+        from superlocalmemory.core.bgworker.jobs import communities
 
-        result = EntityCommunityBuilder(db).compute_and_store(profile_id)
+        result = communities.run(db, profile_id)  # in the background worker when it is running
         logger.info(
             "Background entity-community: %d entities, %d communities",
             result.get("entity_count", 0),
@@ -185,9 +185,8 @@ class ConsolidationEngine:
 
                 # Step 8 (v3.4.7): Mine behavioral assertions from tool events.
                 try:
-                    from superlocalmemory.learning.assertion_miner import AssertionMiner
-                    miner = AssertionMiner(self._db.db_path)
-                    results["assertions"] = miner.mine(profile_id)
+                    from superlocalmemory.core.bgworker.jobs import mining
+                    results["assertions"] = mining.mine_assertions(self._db, profile_id)
                 except Exception as exc:
                     logger.debug("Assertion mining (non-fatal): %s", exc)
                     results["assertions"] = {"error": str(exc)}
@@ -234,9 +233,8 @@ class ConsolidationEngine:
                 # Step 10 (v3.4.10): Mine skill performance from tool events.
                 # Creates per-skill assertions and skill correlation patterns.
                 try:
-                    from superlocalmemory.learning.skill_performance_miner import SkillPerformanceMiner
-                    spm = SkillPerformanceMiner(self._db.db_path)
-                    results["skill_performance"] = spm.mine(profile_id)
+                    from superlocalmemory.core.bgworker.jobs import mining
+                    results["skill_performance"] = mining.mine_skills(self._db, profile_id)
                 except Exception as exc:
                     logger.debug("Skill performance mining (non-fatal): %s", exc)
                     results["skill_performance"] = {"error": str(exc)}

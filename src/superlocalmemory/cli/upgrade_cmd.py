@@ -200,4 +200,39 @@ def cmd_db_prepare_downgrade(args: Namespace) -> int:
     return 0
 
 
-__all__ = ["cmd_db_prepare_downgrade", "cmd_db_restore", "cmd_db_restore_points"]
+def cmd_db_restore_inline_vectors(args: Namespace) -> int:
+    """Copy every vector back into ``atomic_facts`` so 4.2.36 can read it (the step before a downgrade)."""
+    import sqlite3
+
+    from superlocalmemory.storage import fact_vectors_move as mv
+
+    root, memory_db, _learning_db = _paths(args)
+    if not memory_db.exists():
+        _emit(args, {"restored": False, "message": "No memory store here."}, "No memory store here.", root)
+        return 1
+    if not _confirmed(args, "RESTORE"):
+        return 2
+    mv.hold(root)  # first, so the background sweeper cannot move them out again while this runs
+    conn = sqlite3.connect(str(memory_db), timeout=60, isolation_level=None)
+    try:
+        if not mv.ready(conn):
+            _emit(args, {"restored": True, "facts": 0}, "Nothing to restore: vectors were never moved.", root)
+            return 0
+        totals = mv.run(conn, restore=True, pause_s=0.01)
+        left = mv.moved_out(memory_db)
+    except mv.MoveError as exc:
+        _emit(args, {"restored": False, "message": str(exc)},
+              f"Stopped, nothing was lost: {exc}. Run it again.", root)
+        return 1
+    finally:
+        conn.close()
+    done = left == 0
+    text = (f"Put the vectors of {totals['facts']} memories back where the previous version reads them. "
+            "You can now run `slm db prepare-downgrade`." if done
+            else f"{left} memories still keep their vectors apart; run this again.")
+    _emit(args, {"restored": done, "facts": totals["facts"], "remaining": left}, text, root)
+    return 0 if done else 1
+
+
+__all__ = ["cmd_db_prepare_downgrade", "cmd_db_restore", "cmd_db_restore_inline_vectors",
+           "cmd_db_restore_points"]

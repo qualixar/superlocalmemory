@@ -39,6 +39,23 @@ DDL = (
 _BOUND = re.compile(r'UPDATE\s+OF\s+["`\[]?embedding["`\]]?\s+ON\s+', re.IGNORECASE)
 
 
+GUARD_TABLE = "fact_vectors_flags"
+
+
+def ddl(conn: Any) -> str:
+    """The trigger text, standing down while the background move empties the inline vectors (M086's flag
+    table; without it the plain ``DDL``)."""
+    if not _has(conn, "table", GUARD_TABLE):
+        return DDL
+    return DDL.replace(
+        " BEGIN DELETE",
+        f" WHEN (SELECT sweeping FROM {GUARD_TABLE} WHERE id = 1) = 0 BEGIN DELETE", 1)
+
+
+def is_guarded(sql: str | None) -> bool:
+    return bool(sql) and GUARD_TABLE in sql
+
+
 def is_bound(sql: str | None) -> bool:
     """True when ``sql`` (from sqlite_master) watches the live vector column."""
     return bool(sql) and _BOUND.search(sql) is not None
@@ -61,11 +78,12 @@ def rebind(conn: Any) -> bool:
         return False
     row = conn.execute("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND name = ?",
                        (NAME,)).fetchone()
-    if row is not None and is_bound(row[0]):
+    wanted = ddl(conn)
+    if row is not None and is_bound(row[0]) and is_guarded(row[0]) == is_guarded(wanted):
         return False
     conn.execute(f"DROP TRIGGER IF EXISTS {NAME}")
-    conn.execute(DDL)
+    conn.execute(wanted)
     return True
 
 
-__all__ = ["DDL", "LIVE_COLUMN", "NAME", "TABLE", "is_bound", "rebind"]
+__all__ = ["DDL", "GUARD_TABLE", "LIVE_COLUMN", "NAME", "TABLE", "ddl", "is_bound", "is_guarded", "rebind"]

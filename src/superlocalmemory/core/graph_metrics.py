@@ -83,6 +83,7 @@ re-tune every boost in the system.
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import sqlite3
 import threading
@@ -474,12 +475,8 @@ def _compute_graph_metrics(db: Any, profile_id: str, *, backend: Any, damping: f
     started = time.monotonic()
     notes: list[str] = []
     if isolate and prefer != "cozo":
-        # The whole computation in a separate low-priority process
-        # (core/graph_metrics_process.py); this process only writes the rows.
-        from superlocalmemory.core.graph_metrics_process import compute_rows_in_child
-
-        return _store_computed(db, profile_id, started, notes,
-                               compute_rows_in_child(db, profile_id, damping))
+        # The whole computation in a separate low-priority process; this process only writes the rows.
+        return _isolated_pass(db, profile_id, damping, started, notes)
     try:
         with _read_connection(db) as conn:
             nodes, edges = read_graph(conn, profile_id)
@@ -543,8 +540,51 @@ def _compute_graph_metrics(db: Any, profile_id: str, *, backend: Any, damping: f
     return _store_computed(db, profile_id, started, notes, computed)
 
 
+#: Longest a pass waits for the background worker (its job deadline is 900 s) before reporting an error.
+_WORKER_WAIT_SECONDS = 1080.0
+
+
+def _isolated_pass(db: Any, profile_id: str, damping: float, started: float,
+                   notes: list[str]) -> GraphMetricsReport:
+    """The pass in a separate process: the background worker when it is ready, else the helper child.
+
+    The worker computes read-only and the daemon writes the rows (``bgworker.jobs.graph_metrics``); with
+    no ready worker, a worker that cannot take the job, or one that fails it, the 4.2.36 helper child
+    (``core/graph_metrics_process.py``) does the same computation. Neither ever runs it on this interpreter.
+    A worker that simply never answers is an error: a second computation beside it would only double the load.
+    """
+    from superlocalmemory.core import bgworker
+    from superlocalmemory.core.graph_metrics_process import compute_rows_in_child
+
+    path = getattr(db, "db_path", None)
+    future = None
+    if path is not None:
+        import uuid
+
+        from superlocalmemory.storage import write_generation
+
+        key = f"graph_metrics:{profile_id}:{write_generation.current()}:{uuid.uuid4().hex[:8]}"
+        future = bgworker.try_submit(
+            "graph_metrics", {"db_path": str(path), "profile_id": profile_id, "damping": float(damping)}, key=key)
+    if future is not None:
+        try:
+            report = future.result(timeout=_WORKER_WAIT_SECONDS)
+        except TimeoutError:
+            return GraphMetricsReport(
+                profile_id=profile_id, engine="networkx",
+                error=f"the background worker did not finish within {_WORKER_WAIT_SECONDS:.0f}s",
+                duration_ms=int((time.monotonic() - started) * 1000), notes=tuple(notes))
+        except Exception as exc:  # noqa: BLE001 - the helper process computes the same rows
+            logger.info("background worker could not run graph metrics (%s); using the helper process", exc)
+        else:
+            if isinstance(report, GraphMetricsReport):
+                return dataclasses.replace(report, duration_ms=int((time.monotonic() - started) * 1000),
+                                           notes=tuple(notes) + tuple(report.notes))
+    return _store_computed(db, profile_id, started, notes, compute_rows_in_child(db, profile_id, damping))
+
+
 def _store_computed(db: Any, profile_id: str, started: float, notes: list[str],
-                    computed: dict[str, Any]) -> GraphMetricsReport:
+                    computed: dict[str, Any], lanes: Any = None) -> GraphMetricsReport:
     """Write rows computed here or in the child process; the report either way."""
     if computed.get("empty"):  # nothing visible: nothing written, as before
         return GraphMetricsReport(
@@ -565,7 +605,7 @@ def _store_computed(db: Any, profile_id: str, started: float, notes: list[str],
     engine, total = computed["engine"], computed["facts"]
     edges_n, connected_n, isolated_n = computed["edges"], computed["connected"], computed["isolated"]
     try:
-        removed = _write(db, profile_id, rows)
+        removed = _write(db, profile_id, rows, lanes)
     except Exception as exc:  # noqa: BLE001
         return GraphMetricsReport(
             profile_id=profile_id, engine=engine, facts=total,
@@ -608,7 +648,16 @@ def _yield_to_recalls() -> None:
         time.sleep(0.05)
 
 
-def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]]) -> int:
+def _between_recalls(items: list[Any], every: int):
+    """``items`` one by one, waiting for a running recall before each run of ``every``. The lane writer
+    gathers from here before it takes the write lock, so the wait never holds it."""
+    for index, item in enumerate(items):
+        if index % every == 0:
+            _yield_to_recalls()
+        yield item
+
+
+def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]], lanes: Any = None) -> int:
     """Replace this profile's rows, a bounded chunk per transaction.
 
     Deleting what is no longer visible is what makes the table a projection
@@ -633,18 +682,17 @@ def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]]) -> int:
     stale = sorted(existing - {row[0] for row in rows})
     with _short_connection(db) as conn:
         _ensure_bridge_column(conn)
-    for index in range(0, len(stale), 800):
-        _yield_to_recalls()  # a delete takes the same write lock as an insert
-        chunk = stale[index:index + 800]
-        placeholders = ",".join("?" for _ in chunk)
+
+    def delete_chunk(chunk: list[str]) -> None:
+        placeholders = ",".join("?" * len(chunk))
         with _short_connection(db) as conn:
             conn.execute(
                 f"DELETE FROM fact_importance WHERE profile_id = ? "
                 f"AND fact_id IN ({placeholders})",
                 (profile_id, *chunk),
             )
-    for index in range(0, len(rows), _WRITE_CHUNK):
-        _yield_to_recalls()
+
+    def upsert_chunk(chunk_rows: list[tuple[Any, ...]]) -> None:
         with _short_connection(db) as conn:
             conn.executemany(
                 "INSERT INTO fact_importance "
@@ -658,8 +706,19 @@ def _write(db: Any, profile_id: str, rows: list[tuple[Any, ...]]) -> int:
                 "  degree_centrality = excluded.degree_centrality, "
                 "  bridge_score = excluded.bridge_score, "
                 "  computed_at = excluded.computed_at",
-                rows[index:index + _WRITE_CHUNK],
+                chunk_rows,
             )
+
+    if lanes is not None:  # lane 2: short transactions that stand aside for a save
+        lanes.lane2_chunk(_between_recalls(stale, _WRITE_CHUNK), delete_chunk)
+        lanes.lane2_chunk(_between_recalls(rows, _WRITE_CHUNK), upsert_chunk)
+    else:
+        for index in range(0, len(stale), 800):
+            _yield_to_recalls()  # a delete takes the same write lock as an insert
+            delete_chunk(stale[index:index + 800])
+        for index in range(0, len(rows), _WRITE_CHUNK):
+            _yield_to_recalls()
+            upsert_chunk(rows[index:index + _WRITE_CHUNK])
     return len(stale)
 
 

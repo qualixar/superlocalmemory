@@ -36,6 +36,14 @@ SOURCE = "The Kestrel checkpoint was recalled at rank 1 in 2004.6 ms."
 DATE_FACT = "The recall happened on June 1st, 2004"
 
 
+@pytest.fixture(autouse=True)
+def _every_kind_of_lineage_is_stored(monkeypatch):
+    """These tests are about the lineage ``diagnostics.level = full`` stores for edges,
+    summaries, scenes and the lexical index; ``standard`` derives those on demand
+    (tests/test_diagnostics/test_lineage_scope.py)."""
+    monkeypatch.setenv("SLM_DIAGNOSTICS_LEVEL", "full")
+
+
 def _db(path: Path) -> DatabaseManager:
     db = DatabaseManager(path)
     db.initialize(schema)

@@ -22,6 +22,7 @@ import json
 import os
 import platform
 import subprocess
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -68,6 +69,11 @@ def _run(tmp_path: Path, stub_dir: Path, extra: dict[str, str], *, launcher: Pat
     )
 
 
+def _python_range() -> str:
+    project = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    return tomllib.loads(project.read_text(encoding="utf-8"))["project"]["requires-python"]
+
+
 def _log_lines(log: Path) -> list[str]:
     return log.read_text(encoding="utf-8").splitlines() if log.exists() else []
 
@@ -97,7 +103,8 @@ def test_no_slm_and_no_venv_runs_this_release_through_uvx_daemon_first(tmp_path)
     assert result.returncode == 0, result.stderr[-600:]
     assert result.stdout.strip() == "RAN:uvx"
     calls = [line.split(" |")[0] for line in _log_lines(log)]
-    assert calls == [f"uvx --from {_pin()} slm serve start", f"uvx --from {_pin()} slm mcp"], calls
+    start = f"uvx --python {_python_range()} --from {_pin()} slm"
+    assert calls == [f"{start} serve start", f"{start} mcp"], calls
 
 
 @pytest.mark.parametrize("os_name, expected", [("Linux", "cpu"), ("Darwin", "<unset>")])
@@ -195,7 +202,8 @@ def test_launcher_is_executable_and_identical_in_every_tree() -> None:
     # Identical except the release, which the build writes in literally.
     assert "__SLM_RELEASE__" in src
     assert LAUNCHER.read_text(encoding="utf-8") == src.replace("__SLM_RELEASE__", version)
-    assert f'uvx --from "superlocalmemory=={version}" slm mcp' in LAUNCHER.read_text(encoding="utf-8")
+    run = f'uvx --python "{_python_range()}" --from "superlocalmemory=={version}" slm mcp'
+    assert run in LAUNCHER.read_text(encoding="utf-8")
     assert os.access(LAUNCHER, os.X_OK)
 
 

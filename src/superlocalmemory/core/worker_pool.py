@@ -324,6 +324,8 @@ class WorkerPool:
                 "TOKENIZERS_PARALLELISM": "false",
                 "TORCH_DEVICE": "cpu",
             }
+            from superlocalmemory.infra import worker_roles
+            env = worker_roles.with_role(env, worker_roles.RECALL)  # the spawn marker the health monitor reads
             from superlocalmemory.core.platform_utils import popen_platform_kwargs
             self._proc = subprocess.Popen(
                 [sys.executable, "-m", "superlocalmemory.core.recall_worker"],

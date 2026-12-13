@@ -15,11 +15,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import sys
 from pathlib import Path
 
 from superlocalmemory.infra.data_root import state_path
+from superlocalmemory.trust.signing_key import keychain_refuses_writes, keychain_usable
 
 logger = logging.getLogger("superlocalmemory.ingestion.credentials")
 
@@ -31,16 +30,34 @@ def _credential_dir() -> Path:
     return Path(_CRED_DIR) if _CRED_DIR is not None else state_path("credentials")
 
 
+def _no_keyring_here(exc: Exception) -> bool:
+    """Whether this machine simply has no keychain (headless Linux), where the owner-only file is the store."""
+    if isinstance(exc, ImportError):
+        return True
+    try:
+        from keyring.errors import NoKeyringError
+    except ImportError:
+        return True
+    return isinstance(exc, NoKeyringError)
+
+
 def store_credential(service: str, key: str, value: str) -> bool:
     """Store a credential securely. Returns True on success."""
+    if keychain_refuses_writes():
+        logger.warning("%s/%s was NOT stored: this session cannot reach the login keychain", service, key)
+        return False
     # Try OS keychain first
     try:
-        import keyring
-        keyring.set_password(f"{_SERVICE_PREFIX}-{service}", key, value)
-        logger.debug("Stored %s/%s in OS keychain", service, key)
-        return True
-    except Exception:
-        pass
+        if keychain_usable():
+            import keyring
+            keyring.set_password(f"{_SERVICE_PREFIX}-{service}", key, value)
+            logger.debug("Stored %s/%s in OS keychain", service, key)
+            return True
+    except Exception as exc:
+        if not _no_keyring_here(exc):  # there IS a keychain and it refused: do not quietly use a plain file
+            logger.warning("%s/%s was NOT stored: the keychain refused it (%s)", service, key,
+                           type(exc).__name__)
+            return False
 
     # Fallback: restricted-permission file (0600) when no OS keychain is present
     try:
@@ -56,12 +73,10 @@ def store_credential(service: str, key: str, value: str) -> bool:
                 pass
 
         existing[key] = value
-        cred_file.write_text(json.dumps(existing, indent=2), encoding="utf-8")
+        # Created 0600 and renamed into place: never readable by others, not even for a moment.
+        from superlocalmemory.infra.cloud_backup import _atomic_write_creds
 
-        # Restrict permissions (Unix only — Windows skipped)
-        if sys.platform != "win32":
-            os.chmod(cred_file, 0o600)
-            os.chmod(cred_dir, 0o700)
+        _atomic_write_creds(cred_file, existing)
 
         logger.debug("Stored %s/%s in file (keychain unavailable)", service, key)
         return True
@@ -74,10 +89,11 @@ def load_credential(service: str, key: str) -> str | None:
     """Load a credential. Tries keychain first, then file."""
     # Try OS keychain
     try:
-        import keyring
-        value = keyring.get_password(f"{_SERVICE_PREFIX}-{service}", key)
-        if value:
-            return value
+        if keychain_usable():
+            import keyring
+            value = keyring.get_password(f"{_SERVICE_PREFIX}-{service}", key)
+            if value:
+                return value
     except Exception:
         pass
 
@@ -99,9 +115,10 @@ def delete_credential(service: str, key: str) -> bool:
 
     # Try keychain
     try:
-        import keyring
-        keyring.delete_password(f"{_SERVICE_PREFIX}-{service}", key)
-        deleted = True
+        if keychain_usable():
+            import keyring
+            keyring.delete_password(f"{_SERVICE_PREFIX}-{service}", key)
+            deleted = True
     except Exception:
         pass
 
@@ -112,11 +129,16 @@ def delete_credential(service: str, key: str) -> bool:
             data = json.loads(cred_file.read_text(encoding="utf-8"))
             if key in data:
                 del data[key]
-                cred_file.write_text(json.dumps(data, indent=2), encoding="utf-8")
+                from superlocalmemory.infra.cloud_backup import _atomic_write_creds
+
+                _atomic_write_creds(cred_file, data)
                 deleted = True
     except Exception:
         pass
 
+    if keychain_refuses_writes():
+        logger.warning("%s/%s: this session cannot reach the login keychain; a copy may remain there", service, key)
+        return False
     return deleted
 
 

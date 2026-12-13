@@ -35,6 +35,9 @@ WORKER_PATH = Path(__file__).resolve().parent / "multimodal_worker.py"
 #: gigabytes: release it two minutes after the last request (routing only; a cold
 #: load costs seconds, a held model can hang a laptop). ``SLM_MEDIA_WORKER_IDLE_S``.
 DEFAULT_IDLE_S = 120.0
+#: A timer is never armed for less than this: a zero or near-zero timer fires while the request that armed
+#: it still holds the lock, finds the worker busy, and nothing re-arms it (a 3.4 GB worker with no timer).
+_MIN_REARM_S = 1.0
 DEFAULT_RSS_LIMIT_MB = media_models.DEFAULT_RSS_LIMIT_MB
 MAX_TEXTS, MAX_PATHS = 64, 16
 _QUIT_WAIT_S = 2.0
@@ -147,7 +150,9 @@ class MediaWorkerClient(MediaEmbedderPort):
             env.pop("SLM_MEDIA_WORKER_FAKE", None)
         env.pop(worker_limits.DATA_LIMIT_ENV, None)  # only the value computed here, never one inherited
         env.update(worker_limits.data_limit_env(self.rss_limit_mb))
-        return env
+        from superlocalmemory.infra import worker_roles
+
+        return worker_roles.with_role(env, worker_roles.PICTURE)  # the spawn marker the health monitor reads
 
     def _spawn(self) -> None:
         root = Path(self._env.root)
@@ -290,8 +295,9 @@ class MediaWorkerClient(MediaEmbedderPort):
         self.dim, self._loaded = int(reply.get("dim", 0)), True
 
     # -- requests -------------------------------------------------------------
-    def _request_locked(self, cmd: str, retry: bool = True, **fields: Any) -> dict:
+    def _request_locked(self, cmd: str, retry: bool = True, keep_alive: bool = True, **fields: Any) -> dict:
         self._halted = False
+        remaining = None if keep_alive else self._idle_remaining()  # read before the timer is cancelled
         self._cancel_timer()
         try:
             for attempt in (0, 1):
@@ -305,7 +311,7 @@ class MediaWorkerClient(MediaEmbedderPort):
                         raise MediaWorkerError("The model worker stopped unexpectedly. "
                                                "Run slm doctor, then try again.") from None
         finally:
-            self._after_request()
+            self._after_request(remaining=remaining)
         if not reply.get("ok"):
             raise MediaWorkerError(
                 f"The model worker could not process the request: "
@@ -317,7 +323,16 @@ class MediaWorkerClient(MediaEmbedderPort):
         with self._lock:
             return self._request_locked(cmd, retry, **fields)
 
-    def _after_request(self) -> None:
+    def _idle_remaining(self) -> float | None:
+        """Seconds until the idle timer would stop the worker, or None when none is armed."""
+        deadline = getattr(self, "_idle_deadline", None)
+        if deadline is None:
+            return None
+        return max(0.0, deadline - time.monotonic())
+
+    def _after_request(self, remaining: float | None = None) -> None:
+        """Re-arm the idle timer: the full idle time, or only what was left (``remaining``) for a
+        request that must not keep the worker alive (a text question that found it warm)."""
         pid = self.pid
         if pid is None:
             return
@@ -325,9 +340,8 @@ class MediaWorkerClient(MediaEmbedderPort):
             logger.warning("image worker is over its memory limit (%d MB); stopping it", self.rss_limit_mb)
             self._kill()
             return
-        self._timer = threading.Timer(self.idle_s, self._idle_expired)
-        self._timer.daemon = True
-        self._timer.start()
+        wait = self.idle_s if remaining is None else min(self.idle_s, max(_MIN_REARM_S, remaining))
+        self._arm_timer(wait)
 
     @staticmethod
     def _rss_mb(pid: int) -> float:
@@ -339,10 +353,22 @@ class MediaWorkerClient(MediaEmbedderPort):
         if timer is not None:
             timer.cancel()
 
+    def _arm_timer(self, wait: float) -> None:
+        self._idle_deadline = time.monotonic() + wait
+        self._timer = threading.Timer(wait, self._idle_expired)
+        self._timer.daemon = True
+        self._timer.start()
+
     def _idle_expired(self) -> None:
         if not self._lock.acquire(blocking=False):
-            return  # busy: the finishing request sets a new timer
+            self._arm_timer(_MIN_REARM_S)  # busy: look again shortly; never leave a worker without a timer
+            return
         try:
+            deadline = getattr(self, "_idle_deadline", None)
+            left = None if deadline is None else deadline - time.monotonic()
+            if left is not None and left > 0.05:
+                self._arm_timer(left)  # a picture question extended the deadline since this timer was armed
+                return
             self._stop_locked(graceful=True)
         finally:
             self._lock.release()
@@ -385,6 +411,8 @@ class MediaWorkerClient(MediaEmbedderPort):
                     self._after_request()
             except Exception as exc:  # noqa: BLE001 - warming is best effort
                 logger.info("image worker warm-up failed: %s", exc)
+                with self._lock:  # a half-loaded worker has no timer: never leave it running (review F3-2)
+                    self._kill()
             finally:
                 self._warming.clear()
 
@@ -452,17 +480,22 @@ class MediaWorkerClient(MediaEmbedderPort):
         """One page image read by the document model: ``{"engine", "text", "regions"}`` (``document`` pack)."""
         return self._image_request("parse_document", wait_cold, path=str(path))
 
-    def embed_query(self, text: str, *, wait_s: float = 0.3) -> list[float] | None:
-        """For recall: a vector only if the worker is already warm and free; otherwise None."""
+    def embed_query(self, text: str, *, wait_s: float = 0.3, keep_alive: bool = True) -> list[float] | None:
+        """For recall: a vector only if the worker is already warm and free; otherwise None.
+
+        Never starts the worker (4.2.37): a recall that finds it cold simply goes without. Waking it is
+        the caller's decision (``retrieval.media_channel``: picture questions only). ``keep_alive=False``
+        serves the query without pushing the idle deadline later, so a text question never prolongs
+        a model that only a picture question should keep in memory."""
         if len(text) > worker_limits.MAX_TEXT_CHARS:
             return None
         if not self.is_warm():
-            self.warm_up()
             return None
         if not self._lock.acquire(timeout=wait_s):
             return None
         try:
-            return self._request_locked("embed_text", texts=[text], prompt="SearchQuery")["vectors"][0]
+            return self._request_locked("embed_text", keep_alive=keep_alive, texts=[text],
+                                        prompt="SearchQuery")["vectors"][0]
         except MediaWorkerError as exc:
             logger.info("image worker query failed: %s", exc)
             return None

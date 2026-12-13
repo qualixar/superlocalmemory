@@ -59,7 +59,7 @@ describe('Cursor MCP definition', () => {
 
   test('is a PATH command pinned to the release being built', () => {
     assert.equal(server.command, 'uvx');
-    assert.deepEqual(server.args, ['--from', 'superlocalmemory==9.8.7', 'slm', 'mcp']);
+    assert.deepEqual(server.args, ['--python', '>=3.12,<3.15', '--from', 'superlocalmemory==9.8.7', 'slm', 'mcp']);
     assert.equal(packagePin(MANIFEST), 'superlocalmemory==9.8.7');
   });
 

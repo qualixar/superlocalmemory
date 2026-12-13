@@ -18,6 +18,7 @@ import json
 import logging
 from datetime import UTC, datetime
 
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import decode_embedding
 from superlocalmemory.storage.erasure_derived import THEME_CHARS
 from superlocalmemory.storage.json_columns import load_json_column, load_json_column_checked
@@ -361,7 +362,7 @@ class SceneBuilder:
                 WITH live_scene_facts AS (
                     SELECT
                         ms.scene_id,
-                        af.embedding,
+                        {_fv.col_expr(self._db, "embedding", table="af")} AS embedding,
                         ROW_NUMBER() OVER (
                             PARTITION BY ms.scene_id
                             ORDER BY member.position

@@ -21,8 +21,12 @@ import json
 import logging
 import sqlite3
 from collections import Counter, defaultdict
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
+
+from superlocalmemory.storage.read_only import open_read_only
+from superlocalmemory.storage.write_lock import get_write_lock
 
 logger = logging.getLogger(__name__)
 
@@ -46,64 +50,50 @@ class SkillPerformanceMiner:
     def __init__(self, db_path: str | Path):
         self._db_path = str(db_path)
 
+    def collect(self, conn: sqlite3.Connection, profile_id: str) -> dict:
+        """What this profile's Skill events say, from a connection that need not be writable."""
+        found: dict = {"skills_found": 0, "skills": {}, "pairs": []}
+        events = self._get_skill_events(conn, profile_id)
+        invocations = self._parse_skill_invocations(events) if events else []
+        found["skills_found"] = len(set(s["skill_name"] for s in invocations))
+        if not invocations:
+            return found
+        for name, metrics in self._compute_skill_metrics(conn, profile_id, invocations).items():
+            if metrics["total_invocations"] >= MIN_INVOCATIONS:
+                found["skills"][name] = {key: metrics[key] for key in
+                                         ("effective_score", "total_invocations", "session_count")}
+        for pair, data in self._detect_skill_correlations(invocations).items():
+            if data["count"] >= 3:
+                found["pairs"].append([pair[0], pair[1], int(data["count"])])
+        return found
+
+    def store(self, conn: sqlite3.Connection, profile_id: str, found: dict) -> dict:
+        """Write collected findings. The caller holds the writer lock and commits."""
+        result = {"skills_found": int(found["skills_found"]), "assertions_created": 0,
+                  "assertions_reinforced": 0, "entities_updated": 0}
+        for name, metrics in found["skills"].items():
+            outcome = self._upsert_skill_assertion(conn, profile_id, name, metrics)
+            result[f"assertions_{outcome}"] = result.get(f"assertions_{outcome}", 0) + 1
+        for first, second, count in found["pairs"]:
+            self._upsert_correlation_assertion(conn, profile_id, (first, second), {"count": count})
+        return result
+
     def mine(self, profile_id: str = "default") -> dict:
-        """Run skill performance mining. Returns summary."""
-        result = {
-            "skills_found": 0,
-            "assertions_created": 0,
-            "assertions_reinforced": 0,
-            "entities_updated": 0,
-        }
+        """Run skill performance mining. Returns summary.
 
-        conn = sqlite3.connect(self._db_path, timeout=10)
-        conn.row_factory = sqlite3.Row
-
+        Reading comes first; the writes follow in one short transaction under the writer lock.
+        """
         try:
-            # Step 1: Find all Skill tool invocations
-            skill_events = self._get_skill_events(conn, profile_id)
-            if not skill_events:
-                return result
-
-            # Step 2: Extract skill names from input_summary
-            skill_invocations = self._parse_skill_invocations(skill_events)
-            result["skills_found"] = len(set(s["skill_name"] for s in skill_invocations))
-
-            if not skill_invocations:
-                return result
-
-            # Step 3: Build execution traces and compute outcomes
-            skill_metrics = self._compute_skill_metrics(
-                conn,
-                profile_id,
-                skill_invocations,
-            )
-
-            # Step 4: Create/update behavioral assertions for each skill
-            for skill_name, metrics in skill_metrics.items():
-                if metrics["total_invocations"] < MIN_INVOCATIONS:
-                    continue
-
-                r = self._upsert_skill_assertion(conn, profile_id, skill_name, metrics)
-                result[f"assertions_{r}"] = result.get(f"assertions_{r}", 0) + 1
-
-            # Step 5: Detect skill correlations (pairs used together)
-            correlations = self._detect_skill_correlations(skill_invocations)
-            for pair, corr_data in correlations.items():
-                if corr_data["count"] >= 3:
-                    self._upsert_correlation_assertion(
-                        conn,
-                        profile_id,
-                        pair,
-                        corr_data,
-                    )
-
-            conn.commit()
+            with closing(open_read_only(self._db_path)) as conn:
+                found = self.collect(conn, profile_id)
+            with get_write_lock(self._db_path), closing(sqlite3.connect(self._db_path, timeout=10)) as conn:
+                conn.row_factory = sqlite3.Row
+                with conn:
+                    result = self.store(conn, profile_id, found)
         except Exception as exc:
             logger.warning("Skill performance mining failed: %s", exc)
-            result["error"] = str(exc)
-        finally:
-            conn.close()
-
+            return {"skills_found": 0, "assertions_created": 0, "assertions_reinforced": 0,
+                    "entities_updated": 0, "error": str(exc)}
         logger.info(
             "Skill performance mining: %d skills, %d assertions",
             result["skills_found"],

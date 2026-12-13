@@ -48,6 +48,7 @@ from superlocalmemory.core.transactions.owners import (
     ObligationKind,
     OperationContext,
 )
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.admission_codec import MachineKeyCommandCodec
 from superlocalmemory.storage.admission_journal import (
     Actor,
@@ -1310,7 +1311,11 @@ def _fact_row(db: DatabaseManager, fact_id: str, profile_id: str) -> Mapping[str
         "SELECT * FROM atomic_facts WHERE fact_id = ? AND profile_id = ? LIMIT 1",
         (fact_id, profile_id),
     )
-    return dict(rows[0]) if rows else None
+    if not rows:
+        return None
+    row = dict(rows[0])
+    _fv.overlay(db, [row])  # the vectors a mutation may change live in fact_vectors once split
+    return row
 
 
 def _execute_mutation(

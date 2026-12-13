@@ -2,8 +2,10 @@
   "mcpServers": {
     "superlocalmemory": {
       "args": [
+        "--python",
+        ">=3.12,<3.15",
         "--from",
-        "superlocalmemory==4.2.36",
+        "superlocalmemory==4.2.37",
         "slm",
         "mcp"
       ],

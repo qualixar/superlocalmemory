@@ -98,12 +98,12 @@ def count_facts(conn: Any) -> int:
 
 
 def _iter_live_vs_staged(conn: Any) -> Iterator[tuple]:
-    twin = slots.next_name("embedding")
+    twin = slots.next_expr(conn, "embedding", "f")
     after = 0
     while True:
         rows = conn.execute(
             f"SELECT f.rowid, f.fact_id, f.profile_id, f.content, m.content_hash, "
-            f"m.profile_id, f.{twin} IS NULL FROM atomic_facts f LEFT JOIN {sp.NEXT_MAP} m "
+            f"m.profile_id, {twin} IS NULL FROM atomic_facts f LEFT JOIN {sp.NEXT_MAP} m "
             "ON m.fact_id = f.fact_id WHERE f.rowid > ? ORDER BY f.rowid LIMIT ?",
             (after, _SCAN_CHUNK)).fetchall()
         if not rows:

@@ -55,6 +55,7 @@ __all__ = [
     "OK",
     "TIMEOUT",
     "WARMING",
+    "IDLE",
     "is_fault",
 ]
 
@@ -69,6 +70,7 @@ ChannelStatus = Literal[
     "no_candidates",
     "warming",
     "needs_service",
+    "idle",
 ]
 
 #: Ran and contributed candidates.
@@ -98,6 +100,9 @@ NO_CANDIDATES: ChannelStatus = "no_candidates"
 #: afterwards gets this channel back. Reported as incomplete, never as
 #: "found nothing".
 WARMING: ChannelStatus = "warming"
+#: The picture channel did not run because its worker is asleep and this question is not about
+#: pictures. Deliberate, so NOT a fault: a text question never wakes a 3.4 GB model (4.2.37).
+IDLE: ChannelStatus = "idle"
 #: Needed the query embedding, but the SLM service that makes text vectors for this
 #: process is not running (not loading: not running). It stays so until the service
 #: is started, so the answer says to start it.
@@ -105,7 +110,7 @@ NEEDS_SERVICE: ChannelStatus = "needs_service"
 
 ALL_STATUSES: frozenset[str] = frozenset({
     OK, EMPTY, ERROR, TIMEOUT, DISABLED, NOT_CONFIGURED, NO_EMBEDDING,
-    NO_CANDIDATES, WARMING, NEEDS_SERVICE,
+    NO_CANDIDATES, WARMING, NEEDS_SERVICE, IDLE,
 })
 
 #: Every channel a recall can report on, so a caller can tell "this channel had

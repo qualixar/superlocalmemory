@@ -1,7 +1,7 @@
 ---
 name: slm-media
 description: Save pictures and PDFs in SuperLocalMemory and find them again by describing them. Covers when to save a picture or document, remember_media, remember_document, get_media, media_status and media_upload_link, how recall returns pictures and PDF pages, the limits, what stays private, how it sets itself up (by itself on a computer with 16 GB of memory or more, one click below that) and how to turn it back on with `slm media`, connecting folders with `slm sources`, and how web apps add files through one-time upload links. On by default.
-version: "4.2.36"
+version: "4.2.37"
 agent: agent
 tools:
   - remember_media
@@ -226,6 +226,11 @@ Rules for reading them:
 - When you quote a PDF, give the page (`citation`) so the person can check it.
 - A picture with no readable text is found by what it shows only. It no
   longer comes back for a question about pictures that were never saved.
+- The picture model sleeps until a question asks for a picture (words such as
+  picture, photo, screenshot, diagram, PDF, page, slide; English). If the answer's
+  `channel_status.media` is `warming` and you asked for a picture, ask again in
+  about 20 seconds. `idle` is normal for a text question: nothing is wrong, and a
+  picture is still found by its own words, text and caption.
 
 ---
 
@@ -401,4 +406,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.36 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*

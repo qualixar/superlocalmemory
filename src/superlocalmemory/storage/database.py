@@ -19,12 +19,14 @@ import platform
 import sqlite3
 import threading
 import time
+from collections.abc import Sequence
 from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Generator, NoReturn
 
 from superlocalmemory.storage import erasure_derived, projection_outbox, store_signature
+from superlocalmemory.storage import fact_vectors as _fact_vectors
 from superlocalmemory.storage import write_generation as _write_generation
 from superlocalmemory.storage.correction_cases import SAVED_SUCCESSOR_PARAMS, SAVED_SUCCESSOR_SQL
 from superlocalmemory.storage.embedding_codec import (
@@ -691,8 +693,9 @@ class DatabaseManager:
         validate = getattr(capability, "_validate", None)
         if not callable(validate):
             raise WriteCoordinatorError("untrusted coordinator capability")
+        real_path = self._real_db_path()
         try:
-            validate(self.db_path.expanduser().resolve())
+            validate(real_path)
         except Exception as exc:
             # Import lazily so the storage manager retains its legacy import
             # surface when the coordinator is not used.
@@ -702,8 +705,10 @@ class DatabaseManager:
 
         attached = conn.execute("PRAGMA database_list").fetchall()
         main_path = next((row[2] for row in attached if row[1] == "main"), "")
-        expected_path = self.db_path.expanduser().resolve()
-        if not main_path or Path(main_path).expanduser().resolve() != expected_path:
+        # SQLite reports the path it resolved when it opened the file, so it is
+        # normally the same string; only a different spelling is resolved again.
+        if not main_path or (main_path != str(real_path)
+                             and Path(main_path).expanduser().resolve() != real_path):
             raise WriteCoordinatorError("coordinator connection targets a different database")
         if getattr(self._txn_state, "conn", None) is not None:
             raise WriteCoordinatorError("database manager is already bound to a transaction")
@@ -717,6 +722,20 @@ class DatabaseManager:
             self._txn_state.coordinator_bound = False
             _write_generation.bump()
 
+    def _real_db_path(self) -> Path:
+        """``db_path`` with links resolved, worked out once.
+
+        Every save bound the coordinator's connection by resolving this path
+        three times. That is one system call per folder, and each one has to
+        win the interpreter lock back from busy background threads: in a loaded
+        daemon it took most of a second of a save.
+        """
+        cached = self.__dict__.get("_real_path")
+        if cached is None or cached[0] != self.db_path:
+            cached = (self.db_path, self.db_path.expanduser().resolve())
+            self._real_path = cached
+        return cached[1]
+
     def in_transaction(self) -> bool:
         """True while this thread is inside ``transaction()`` or a bound coordinator.
 
@@ -727,8 +746,13 @@ class DatabaseManager:
         return getattr(self._txn_state, "conn", None) is not None
 
     @contextmanager
-    def transaction(self) -> Generator[None, None, None]:
-        """Atomic transaction. All writes commit or rollback together."""
+    def transaction(self, *, immediate: bool = False) -> Generator[None, None, None]:
+        """Atomic transaction. All writes commit or rollback together.
+
+        ``immediate`` takes SQLite's write lock before anything is read. Without it a transaction only
+        begins at its first write, so another process can change rows between a read and the delete that
+        was decided by it.
+        """
         if getattr(self._txn_state, "coordinator_bound", False):
             # The coordinator has already issued BEGIN IMMEDIATE.  Do not
             # create a nested transaction or steal its commit/close lifecycle.
@@ -738,6 +762,8 @@ class DatabaseManager:
             conn = self._connect()
             self._txn_state.conn = conn
             try:
+                if immediate:
+                    conn.execute("BEGIN IMMEDIATE")
                 yield
                 conn.commit()
                 _write_generation.bump()
@@ -1189,7 +1215,17 @@ class DatabaseManager:
                 _insert_with_knowledge_anchor()
         return fact.fact_id
 
-    def _row_to_fact(self, row: sqlite3.Row) -> AtomicFact:
+    def _rows_to_facts(self, rows: Sequence[Any]) -> list[AtomicFact]:
+        """Deserialize ``SELECT *`` rows into facts, filling vectors the inline columns no longer hold.
+
+        Since M086/M087 the vectors of a fact live in ``fact_vectors``; a row whose inline vector is NULL
+        gets it from there (one query per 500 such rows, none on a store that has not been split).
+        """
+        dicts = [dict(r) for r in rows]
+        _fact_vectors.overlay(self, dicts)
+        return [self._row_to_fact(d) for d in dicts]
+
+    def _row_to_fact(self, row: sqlite3.Row | dict[str, Any]) -> AtomicFact:
         """Deserialize a row into AtomicFact."""
         d = dict(row)
         return AtomicFact(
@@ -1340,7 +1376,7 @@ class DatabaseManager:
             "ORDER BY importance DESC",
             (*params,),
         )
-        facts = [self._row_to_fact(r) for r in rows]
+        facts = self._rows_to_facts(rows)
         if not facts:
             return facts
         try:
@@ -1560,7 +1596,7 @@ class DatabaseManager:
             "ORDER BY created_at DESC LIMIT ?",
             (*params, int(limit)),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def get_session_facts(self, profile_id: str, session_id: str) -> list[AtomicFact]:
         """One session's visible facts, newest first, read through idx_facts_session."""
@@ -1569,7 +1605,7 @@ class DatabaseManager:
             f"{self.visible_fact_clause()} ORDER BY created_at DESC",
             (profile_id, session_id),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def get_external_visible_facts(
         self,
@@ -1601,7 +1637,7 @@ class DatabaseManager:
             f"{self.visible_fact_clause()} ORDER BY created_at DESC",
             (*params, profile_id),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def get_external_visible_embeddings(
         self,
@@ -1680,7 +1716,7 @@ class DatabaseManager:
             "ORDER BY created_at DESC",
             (*params, fact_type.value),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     # Allowed columns for partial updates (prevents SQL injection via dict keys)
     _UPDATABLE_FACT_COLUMNS: frozenset[str] = frozenset({
@@ -1770,6 +1806,28 @@ class DatabaseManager:
             # Who may see a memory changed: kept picture-search answers are stale.
             from superlocalmemory.media.generation import bump_generation
             bump_generation()
+
+    def update_langevin_positions(self, rows: Sequence[tuple[str, Any]], *, chunk: int = 100) -> int:
+        """Write many ``langevin_position`` values, ``chunk`` facts per transaction.
+
+        The same statement and the same encoding as ``update_fact(fact_id, {"langevin_position": p})``, which
+        maintenance used to call once per fact: about 50,000 transactions, each opening and closing its own
+        connection, for one pass over a 55k-fact store. ``langevin_position`` is not a column a projection is
+        derived from, so (as there) nothing is queued. Returns the number of rows given.
+        """
+        written = 0
+        for start in range(0, len(rows), chunk):
+            batch = rows[start:start + chunk]
+
+            def _write(batch: Sequence[tuple[str, Any]] = batch) -> None:
+                for fact_id, position in batch:
+                    value = json.dumps(position) if isinstance(position, (list, dict)) else position
+                    self.execute("UPDATE atomic_facts SET langevin_position = ? WHERE fact_id = ?",
+                                 (value, fact_id))
+
+            self._atomically(_write)
+            written += len(batch)
+        return written
 
     def delete_fact(self, fact_id: str, profile_id: str | None = None) -> None:
         """Hard-delete a fact.
@@ -2016,7 +2074,7 @@ class DatabaseManager:
             "ORDER BY confidence DESC",
             (memory_id, *params),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def store_edge(self, edge: GraphEdge) -> str:
         """Persist a graph edge. Returns edge_id.
@@ -2222,7 +2280,7 @@ class DatabaseManager:
                ORDER BY fts.rank LIMIT ?""",
             (match_expr, *params, limit),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def list_tables(self) -> set[str]:
         """All table names in the database."""
@@ -2275,7 +2333,7 @@ class DatabaseManager:
             rows = self.execute(
                 "SELECT * FROM atomic_facts WHERE fact_id = ?", (fact_id,),
             )
-        return self._row_to_fact(rows[0]) if rows else None
+        return self._rows_to_facts(rows[:1])[0] if rows else None
 
     def get_facts_by_ids(
         self, fact_ids: list[str], profile_id: str,
@@ -2329,7 +2387,7 @@ class DatabaseManager:
             "ORDER BY created_at DESC",
             (*fact_ids, *params),
         )
-        return [self._row_to_fact(r) for r in rows]
+        return self._rows_to_facts(rows)
 
     def visible_fact_ids(
         self, fact_ids: list[str] | tuple[str, ...], profile_id: str,

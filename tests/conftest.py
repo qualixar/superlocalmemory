@@ -124,6 +124,19 @@ def _kill_orphaned_slm_workers() -> None:
     return
 
 
+@pytest.fixture(autouse=True)
+def _reranker_rearm_hold_is_per_test():
+    """The reranker holds its re-arm for a calm period after a pressure release (module state).
+
+    One test releasing a worker must not make the next test in the same process wait that period.
+    """
+    from superlocalmemory.retrieval import reranker
+
+    reranker._last_pressure_release = None
+    yield
+    reranker._last_pressure_release = None
+
+
 @pytest.fixture(autouse=True, scope="session")
 def _prevent_heavy_model_loading():
     """Prevent ALL heavy ML model loading during tests.

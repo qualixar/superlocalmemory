@@ -2255,6 +2255,57 @@ async def _start_mesh_broker(config: Any) -> Any:
         return None
 
 
+def _tidy_store_at_start(memory_db: Path) -> None:
+    """Rewrite memory.db once so it can give space back, while nothing has it open yet. Never raises."""
+    from superlocalmemory.storage import compaction
+
+    report = compaction.auto_full_vacuum(memory_db)
+    if report["ran"]:
+        logger.info("memory.db rewritten at start: %s -> %s bytes in %s s",
+                    report["bytes_before"], report["bytes_after"], report["seconds"])
+    elif report["reason"] not in ("not needed", "no store", "switched off"):
+        logger.info("memory.db not rewritten at start: %s (`slm db vacuum` does it by hand)", report["reason"])
+
+
+def _start_bgworker(application: Any, engine: Any, config: Any) -> None:
+    """Start the background worker (4.2.37). A failure is logged and leaves the daemon up without it."""
+    application.state.bgworker = None
+    db = getattr(engine, "_db", None)
+    if db is None:
+        return
+    try:
+        from superlocalmemory.core import bgworker
+
+        application.state.bgworker = bgworker.start(db, config)
+    except Exception as exc:  # the daemon must come up without the background worker
+        logger.warning("background worker not started: %s", exc)
+        application.state.bgworker = None
+
+
+def _stop_bgworker(application: Any) -> None:
+    """Drain and stop the background worker before the store closes. Never raises."""
+    if getattr(application.state, "bgworker", None) is None:
+        return
+    try:
+        from superlocalmemory.core import bgworker
+
+        bgworker.stop()
+    except Exception as exc:  # pragma: no cover - defensive
+        logger.warning("background worker stop failed: %s", exc)
+    application.state.bgworker = None
+
+
+def _root_log_level() -> int:
+    """The daemon's root logger level from ``diagnostics.level`` (WARNING at standard, INFO at full)."""
+    try:
+        from superlocalmemory.core.config import load_diagnostics_config
+        from superlocalmemory.infra import log_policy
+
+        return log_policy.root_level(load_diagnostics_config())
+    except Exception:  # an unreadable setting keeps the 4.2.36 level
+        return logging.INFO
+
+
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     """Initialize engine, workers, and optional services on startup."""
@@ -2450,6 +2501,7 @@ async def lifespan(application: FastAPI):
                 logger.info("one-time store repair: %s", _repair)
         except Exception as _repair_exc:  # never block start-up
             logger.error("one-time store repair skipped: %s", _repair_exc)
+        _tidy_store_at_start(Path(_memory_db))
         _applied = _result.get("applied", [])
         _failed = _result.get("failed", [])
         _backup_dir = _result.get("details", {}).get("_backup")
@@ -3371,6 +3423,7 @@ async def lifespan(application: FastAPI):
     except Exception as exc:
         logger.debug("Health monitor init: %s", exc)
         application.state.health_monitor = None
+    _start_bgworker(application, engine, config)
 
     # Phase C: Start mesh broker (off the event loop; C-2 below needs it settled)
     application.state.mesh_broker = await _start_mesh_broker(config)
@@ -3961,6 +4014,9 @@ async def lifespan(application: FastAPI):
             _rh_stop.set()
         except Exception as exc:  # pragma: no cover — defensive
             logger.warning("recall_health monitor stop failed: %s", exc)
+
+    # Stop the background worker first (reverse start order): it drains, then the store may close.
+    _stop_bgworker(application)
 
     # Stop HealthMonitor (health_monitor.py owns a daemon thread).
     _health = getattr(application.state, "health_monitor", None)
@@ -4993,7 +5049,7 @@ def _register_dashboard_routes(application: FastAPI) -> None:
         "learning", "learning_readiness", "lifecycle", "behavioral", "compliance",
         "insights", "timeline", "abstraction", "integrity", "overtaken", "truth", "outcomes",
         "proposals", "trust", "trust_why", "delivered", "trust_overview", "whatsnew", "wiki",
-        "decisions", "portability", "kill_switch",
+        "decisions", "portability", "kill_switch", "background",
     ):
         try:
             _mod = __import__(
@@ -7825,7 +7881,7 @@ def _cli_main(argv: list[str]) -> None:
     # Rotate first, then configure logging, so the first log line lands in a
     # freshly-sized file.
     rotate_oversized_logs()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s")
+    logging.basicConfig(level=_root_log_level(), format="%(asctime)s %(message)s")
     # v3.6.9 (#33): honour SLM_DAEMON_PORT env so operators can configure the
     # port without changing the launch command. --port= arg takes precedence.
     port = int(os.environ.get("SLM_DAEMON_PORT", "") or _DEFAULT_PORT)
@@ -7833,6 +7889,10 @@ def _cli_main(argv: list[str]) -> None:
         if arg.startswith("--port="):
             port = int(arg.split("=")[1])
     if "--start" in argv:
+        from superlocalmemory.server import launchd_priority
+
+        if launchd_priority.reload_if_throttled():
+            return
         start_server(port=port)
     else:
         print("Usage: python -m superlocalmemory.server.unified_daemon --start [--port=8765]")

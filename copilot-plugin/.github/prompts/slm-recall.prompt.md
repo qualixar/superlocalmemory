@@ -1,7 +1,7 @@
 ---
 name: slm-recall
 description: Search and retrieve facts, decisions, and past context from SuperLocalMemory. Use when the user asks to recall, find, search, or "what did we decide/say about X". Triggers multi-channel semantic retrieval with reranking; always call before storing anything new.
-version: "4.2.36"
+version: "4.2.37"
 agent: agent
 tools:
   - recall
@@ -152,6 +152,7 @@ each channel counts; `channel_status` says whether it ran at all.
 | `timeout` | it exceeded its guard — **results missing** |
 | `no_embedding` | the query could not be embedded, so it could not run |
 | `warming` | the embedding model, or the entity graph, was still loading right after a start — **results missing**, and the same question a little later usually works |
+| `idle` | the picture channel did not run because its model is asleep and the question is not about pictures. Normal, not a fault: ask about a picture and it wakes (`warming`), and a picture is still found by its own words, text and caption |
 | `disabled` | switched off by configuration |
 | `not_configured` | the backing service is not set up |
 
@@ -617,4 +618,4 @@ The slm-cli skill has the full command reference.
 
 ---
 
-*SuperLocalMemory v4.2.36 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.37 · Qualixar · AGPL-3.0-or-later*

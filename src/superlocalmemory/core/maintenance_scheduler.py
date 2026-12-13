@@ -131,6 +131,7 @@ class MaintenanceScheduler:
             return
         self._running = True
         self._schedule_next()
+        self._schedule_vector_tick()
         # v3.8.5: one-shot activation-cache GC ~90s after boot so an upgrade
         # backlog (observed 83k expired rows) clears promptly instead of waiting
         # a full interval — delayed past boot warmup so it never competes for
@@ -490,6 +491,10 @@ class MaintenanceScheduler:
         if self._timer is not None:
             self._timer.cancel()
             self._timer = None
+        _vector_timer = getattr(self, "_vector_timer", None)
+        if _vector_timer is not None:
+            _vector_timer.cancel()
+            self._vector_timer = None
         _gc_timer = getattr(self, "_initial_gc_timer", None)
         if _gc_timer is not None:
             _gc_timer.cancel()
@@ -581,6 +586,156 @@ class MaintenanceScheduler:
                 len(failing),
                 ", ".join(f"{name} x{count}" for name, count in sorted(failing.items())),
             )
+
+    #: Seconds of moving per maintenance cycle, and rows per chunk. A chunk is one short write
+    #: transaction, and the lock is released between chunks, so a save waits for at most one.
+    _VECTOR_MOVE_BUDGET_S = 20.0
+    _VECTOR_MOVE_CHUNK = 50
+
+    #: A save writes its vectors into ``atomic_facts`` (mirrored to ``fact_vectors``), so it holds them twice
+    #: until the mover takes it. The maintenance cycle is hours apart; this tick is a minute apart and short.
+    _VECTOR_TICK_S = 60.0
+    _VECTOR_TICK_BUDGET_S = 2.0
+
+    def _schedule_vector_tick(self) -> None:
+        self._vector_timer = threading.Timer(self._VECTOR_TICK_S, self._vector_tick)
+        self._vector_timer.daemon = True
+        self._vector_timer.start()
+
+    def _vector_tick(self) -> None:
+        if not self._running:
+            return
+        try:
+            self._vector_move_pass(self._VECTOR_TICK_BUDGET_S)
+            self._incremental_vacuum_pass()
+        finally:
+            if self._running:
+                self._schedule_vector_tick()
+
+    def _vector_move_pass(self, budget_s: float | None = None) -> None:
+        """Move the vectors out of ``atomic_facts`` into ``fact_vectors``, a few chunks per cycle (WP-8).
+
+        Idempotent: with nothing left to move it is one cheap query. Stands down when the person has
+        restored the vectors for a downgrade (the hold file), when ``storage.vector_move`` is false in
+        config.json, or when ``SLM_FACT_VECTORS_MOVE=0``. A failure is recorded like any other step.
+        """
+        import os
+        import time
+        from contextlib import closing
+        from pathlib import Path
+
+        from superlocalmemory.core.config import config_flag
+        from superlocalmemory.storage import fact_vectors_move as mv
+        from superlocalmemory.storage.read_only import open_read_only
+
+        try:
+            if (os.environ.get("SLM_FACT_VECTORS_MOVE", "").strip() == "0"
+                    or config_flag("storage", "vector_move", True) is False):
+                return
+            if mv.held(Path(self._db.db_path).parent):
+                return
+            # Looked at without the writer lock: most ticks find nothing to move, and a save must not wait
+            # for that answer. Each chunk asks again inside its own transaction.
+            with closing(open_read_only(self._db.db_path)) as reader:
+                if not mv.ready(reader) or mv.is_complete(reader) or mv.reindex_active(reader):
+                    self._record_step("vector move", True)
+                    return
+            with self._db.raw_connection() as conn:
+                mv.ensure_guards(conn)
+            deadline = time.monotonic() + (self._VECTOR_MOVE_BUDGET_S if budget_s is None else budget_s)
+            cursor, moved = "", 0
+            while time.monotonic() < deadline and self._running:
+                with self._db.raw_connection() as conn:
+                    if mv.reindex_active(conn):  # a model switch started: the vectors stay where they are
+                        break
+                    result = mv.move_chunk(conn, after=cursor, limit=self._VECTOR_MOVE_CHUNK)
+                if result.cursor is None:
+                    break
+                moved, cursor = moved + result.facts, result.cursor
+                time.sleep(0.01)
+            if moved:
+                logger.info("vector move: %d memories' vectors moved to fact_vectors this cycle", moved)
+            self._record_step("vector move", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("vector move", False, str(exc))
+
+    #: Seconds one cycle spends removing redundant lineage from a store written at ``full``.
+    _LINEAGE_CLEANUP_BUDGET_S = 20.0
+
+    def _lineage_cleanup_pass(self) -> None:
+        """Remove lineage rows that are derived on demand, a slice per cycle (plan 4.2.37, 2.4).
+
+        Only at ``diagnostics.level = standard``, only rows derivation reproduces exactly, never fact rows. One
+        pass over the table per daemon life: nothing new of this kind is written at ``standard``.
+        ``SLM_LINEAGE_CLEANUP=0`` turns it off.
+        """
+        try:
+            from superlocalmemory.core import lineage_cleanup
+
+            if not lineage_cleanup.enabled() or getattr(self, "_lineage_cleaned", False):
+                return
+            if not hasattr(self, "_lineage_cursor"):
+                self._lineage_cursor: dict[str, int] = {}
+            report = lineage_cleanup.cleanup(
+                self._db, budget_s=self._LINEAGE_CLEANUP_BUDGET_S,
+                after=self._lineage_cursor, should_stop=lambda: not self._running)
+            self._lineage_cleaned = report.done and not report.skipped_reason
+            self._record_step("lineage cleanup", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("lineage cleanup", False, str(exc))
+
+    #: Free pages handed back to the disk per maintenance cycle once a store has had its one-time rewrite.
+    _INCREMENTAL_VACUUM_PAGES = 512
+
+    def _incremental_vacuum_pass(self) -> None:
+        """Return free pages to the disk a few at a time (WP-7). Does nothing until ``slm db vacuum`` has put
+        the store in incremental mode, and nothing while a model switch is building a new space."""
+        try:
+            from superlocalmemory.storage import compaction, vector_parity
+
+            with self._db.raw_connection() as conn:
+                if not vector_parity.reindex_in_progress(conn):
+                    freed = compaction.incremental_vacuum(conn, self._INCREMENTAL_VACUUM_PAGES)
+                    if freed:
+                        logger.info("incremental vacuum: %d free pages returned to the disk", freed)
+            self._record_step("incremental vacuum", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("incremental vacuum", False, str(exc))
+
+    def _diagnostics_retention_pass(self) -> None:
+        """Bookkeeping that ``diagnostics.level`` bounds: old tool-event text, old undo rows.
+
+        Each step reads this store's own setting, so ``full`` leaves everything
+        and a failure in one step never stops the next (it is recorded, and
+        escalates like every other step when it keeps failing).
+        """
+        try:
+            from superlocalmemory.storage.tool_events_slim import (
+                slim_tool_events_for_db,
+            )
+            slim_tool_events_for_db(self._db)
+            self._record_step("tool event slimming", True)
+        except Exception as exc:  # noqa: BLE001
+            self._record_step("tool event slimming", False, str(exc))
+        # Repair undo rows older than diagnostics.undo_expiry_days (0 = never; full keeps
+        # 90). One recorded step per store, each under the daemon's single-writer lock,
+        # one run per transaction.
+        from superlocalmemory.storage import entity_link_repair_apply, integrity_receipts
+
+        for step, expire in (("entity undo expiry", entity_link_repair_apply.expire_undo),
+                             ("integrity undo expiry", integrity_receipts.expire_undo)):
+            try:
+                from superlocalmemory.core.config import diagnostics_for_db
+
+                days = diagnostics_for_db(self._db).undo_expiry_days
+                if days > 0:
+                    with self._db.raw_connection() as conn:
+                        removed = expire(conn, days)
+                    if removed:
+                        logger.info("%s: deleted %d undo rows", step, removed)
+                self._record_step(step, True)
+            except Exception as exc:  # noqa: BLE001
+                self._record_step(step, False, str(exc))
 
     def _run(self) -> None:
         """Execute maintenance + auto-backup check, then schedule next run."""
@@ -816,10 +971,9 @@ class MaintenanceScheduler:
         # 123,888 rows on a 1 GB store, which is most of the budget a save is
         # allowed, spent waiting.
         try:
-            from superlocalmemory.storage.retention_policy import (
-                run_retention_bounded,
-            )
-            removed = run_retention_bounded(self._db.raw_connection)
+            from superlocalmemory.core.bgworker.jobs import retention
+
+            removed = retention.sweep(self._db)
             if removed:
                 logger.info(
                     "Retention: %s",
@@ -830,6 +984,11 @@ class MaintenanceScheduler:
             self._record_step("retention", True)
         except Exception as exc:  # noqa: BLE001
             self._record_step("retention", False, str(exc))
+
+        self._diagnostics_retention_pass()
+        self._vector_move_pass()
+        self._lineage_cleanup_pass()
+        self._incremental_vacuum_pass()
 
         # V3.4.10: Check if auto-backup is due
         try:

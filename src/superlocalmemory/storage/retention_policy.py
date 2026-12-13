@@ -187,7 +187,8 @@ REGISTERED_POLICIES: dict[str, RetentionPolicy] = {
                 "Input to the assertion miner and the evolution triggers, which "
                 "read recent activity. The window is long because no reader "
                 "declares one and the cost of guessing short is a lost signal, "
-                "not a bigger file."
+                "not a bigger file. Rows older than diagnostics.tool_events_slim_days "
+                "(30 at standard) also lose their text, see storage/tool_events_slim."
             ),
         ),
         RetentionPolicy(
@@ -534,6 +535,95 @@ REGISTERED_POLICIES: dict[str, RetentionPolicy] = {
             ),
         ),
         RetentionPolicy(
+            table="artifact_versions",
+            kind=RetentionKind.EXTERNAL,
+            pruned_by="compiler.versions.keep_previous",
+            reason=(
+                "Previous rows of derived artifacts (summaries, scenes, personas). "
+                "Each write keeps the newest KEEP_LAST versions per artifact key and "
+                "deletes the rest in the same transaction (3 for scenes), so this "
+                "pass has nothing to add. 21,862 rows, 42.5 MB on the author's store."
+            ),
+        ),
+        RetentionPolicy(
+            table="artifact_version_facts",
+            kind=RetentionKind.NONE,
+            reason=(
+                "One row per (version, fact) a stored version quotes, so it is bounded "
+                "by the version rows and removed with them; erasing a fact removes the "
+                "versions that quote it. 651,434 rows, 40 MB on the author's store, "
+                "which is the cost of the version cap, not a second growth."
+            ),
+        ),
+        RetentionPolicy(
+            table="entity_link_repair_runs",
+            kind=RetentionKind.NONE,
+            reason=(
+                "One row per entity link repair run, holding its summary only. Bounded "
+                "by the number of repairs a person or an upgrade ever runs, a number we "
+                "control; the bulk is in the undo table below."
+            ),
+        ),
+        RetentionPolicy(
+            table="entity_link_repair_undo",
+            kind=RetentionKind.EXTERNAL,
+            pruned_by="storage.entity_link_repair_apply.expire_undo",
+            reason=(
+                "Rollback snapshot of one past repair, ~25 KB a row: 6,026 rows, 150 MB "
+                "on the author's store, no expiry until 4.2.37. The maintenance cycle "
+                "now deletes a run's rows once the run is older than "
+                "diagnostics.undo_expiry_days (14 days at standard, 90 at full) and "
+                "marks the run, so undo refuses by name and points at the backup taken "
+                "before the repair. An undone run's ids are copied first, to "
+                "entity_link_repair_touched, because the next repair must not re-apply "
+                "what a person undid."
+            ),
+        ),
+        RetentionPolicy(
+            table="entity_link_repair_touched",
+            kind=RetentionKind.NONE,
+            reason=(
+                "Ids only (run, profile, item), bounded by the items of undone repairs, "
+                "which a person runs by hand. It outlives the undo rows on purpose: it "
+                "is the set of items a person undid, which a repair must not re-apply. "
+                "It carries profile_id, so erasing or deleting a profile removes it."
+            ),
+        ),
+        RetentionPolicy(
+            table="integrity_repair_receipts",
+            kind=RetentionKind.NONE,
+            reason=(
+                "One receipt per automatic integrity repair action, the record a person "
+                "reads to see what was changed and why. Bounded by repairs, which are "
+                "rare and bounded by the damage found; it describes what happened and "
+                "is not a snapshot."
+            ),
+        ),
+        RetentionPolicy(
+            table="integrity_repair_undo",
+            kind=RetentionKind.EXTERNAL,
+            pruned_by="storage.integrity_receipts.expire_undo",
+            reason=(
+                "Row copies that undo an integrity repair: 12,246 rows, 28.7 MB on the "
+                "author's store, no expiry until 4.2.37. The maintenance cycle now "
+                "deletes the copies of a finished, stopped, failed or undone run once it "
+                "ended more than diagnostics.undo_expiry_days ago (14 at standard, 90 "
+                "at full); a run still running is never touched, and the receipts stay. "
+                "Undo then refuses by name."
+            ),
+        ),
+        RetentionPolicy(
+            table="audit_chain",
+            kind=RetentionKind.NONE,
+            reason=(
+                "Tamper-evident security record in audit_chain.db: each entry's hash "
+                "covers the previous one, so removing any row breaks verification and "
+                "an age rule would destroy the proof. It is bounded the other way, by "
+                "what is recorded: security events only at standard "
+                "(compliance/audit.py), everything at full."
+            ),
+        ),
+        RetentionPolicy(
             table="graph_edges",
             kind=RetentionKind.EXTERNAL,
             pruned_by="core.graph_pruner.prune_graph",
@@ -608,23 +698,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
         return set()
 
 
-def apply_policy(
-    conn: sqlite3.Connection,
-    policy: RetentionPolicy,
-    *,
-    dry_run: bool = False,
-    limit: int | None = None,
-) -> int:
-    """Enforce one policy. Returns rows deleted, or would-be deleted.
-
-    A policy whose table or column is absent is a no-op, not an error: these
-    tables arrive with migrations and a store may predate any of them.
-
-    ``limit`` caps how many rows one call removes, so a caller that has to hand
-    the write lock back can do this in bounded pieces. Without it a single call
-    deleted 123,888 rows in 1,480 ms on a 1 GB store, holding the lock for the
-    whole of it -- and a memory being saved in that window waits behind it.
-    """
+def _rule(conn: sqlite3.Connection, policy: RetentionPolicy) -> tuple[str, tuple[Any, ...]] | None:
+    """``(WHERE, parameters)`` naming the rows ``policy`` removes on this store, or ``None`` for no rule."""
     # A kind with no rule of its own returns before any SQL is built. Without
     # UNRESOLVED in this set it fell through to the cap branch with every field
     # None and emitted "no such column: None" on two real stores -- and the test
@@ -633,9 +708,9 @@ def apply_policy(
     if policy.kind in (
         RetentionKind.EXTERNAL, RetentionKind.NONE, RetentionKind.UNRESOLVED,
     ):
-        return 0
+        return None
     if not _table_exists(conn, policy.table):
-        return 0
+        return None
     present = _columns(conn, policy.table)
     needed = [
         column
@@ -649,13 +724,13 @@ def apply_policy(
         logger.debug(
             "retention: %s has no %s; skipping", policy.table, ", ".join(missing)
         )
-        return 0
+        return None
 
     if policy.kind is RetentionKind.ORPHAN:
         local, target = policy.referent  # type: ignore[misc]
         referent_table, referent_column = target.split(".", 1)
         if not _table_exists(conn, referent_table):
-            return 0
+            return None
         where = (
             f"{local} IS NOT NULL AND {local} NOT IN "
             f"(SELECT {referent_column} FROM {referent_table})"
@@ -673,14 +748,48 @@ def apply_policy(
         if policy.kind is RetentionKind.TTL_AND_CAP:
             age = f" AND {policy.timestamp_column} < datetime('now', ?)"
             params = (f"-{policy.ttl_days} days",)
-        partition = ", ".join(_partition_columns(conn, policy))
+        columns = _partition_columns(conn, policy)
+        partition = ", ".join(columns)
+        cap = int(policy.cap_per_key or 0)
+        # Only a group that is over the cap can lose a row, so only those are
+        # ranked: ranking a 950,000-row table held the write lock 1.5-4 s for a
+        # piece that now takes 0.1 s. A nullable key is ranked as before, because
+        # ``IN`` would skip the NULL group.
+        over = ""
+        if _never_null(conn, policy.table, columns):
+            over = (f" WHERE ({partition}) IN (SELECT {partition} FROM {policy.table} "
+                    f"GROUP BY {partition} HAVING COUNT(*) > {cap})")
         where = (
             f"rowid IN (SELECT rowid FROM (SELECT rowid, ROW_NUMBER() OVER ("
             f"PARTITION BY {partition} "
             f"ORDER BY {policy.timestamp_column} DESC, rowid DESC) AS rn "
-            f"FROM {policy.table}) WHERE rn > {int(policy.cap_per_key or 0)})"
+            f"FROM {policy.table}{over}) WHERE rn > {cap})"
             f"{age}"
         )
+    return where, params
+
+
+def apply_policy(
+    conn: sqlite3.Connection,
+    policy: RetentionPolicy,
+    *,
+    dry_run: bool = False,
+    limit: int | None = None,
+) -> int:
+    """Enforce one policy. Returns rows deleted, or would-be deleted.
+
+    A policy whose table or column is absent is a no-op, not an error: these
+    tables arrive with migrations and a store may predate any of them.
+
+    ``limit`` caps how many rows one call removes, so a caller that has to hand
+    the write lock back can do this in bounded pieces. Without it a single call
+    deleted 123,888 rows in 1,480 ms on a 1 GB store, holding the lock for the
+    whole of it -- and a memory being saved in that window waits behind it.
+    """
+    rule = _rule(conn, policy)
+    if rule is None:
+        return 0
+    where, params = rule
 
     if dry_run:
         row = conn.execute(
@@ -699,6 +808,48 @@ def apply_policy(
         return int(cursor.rowcount or 0)
     cursor = conn.execute(f"DELETE FROM {policy.table} WHERE {where}", params)
     return int(cursor.rowcount or 0)
+
+
+def select_expired(conn: sqlite3.Connection, policy: RetentionPolicy, limit: int) -> dict[str, Any] | None:
+    """Up to ``limit`` rows ``policy`` would remove, found on a connection that need not be writable.
+
+    ``None`` when there is nothing to remove. ``newest`` is the latest timestamp among them, which
+    :func:`delete_selected` uses to leave alone a row id that has since been given to a newer row.
+    """
+    rule = _rule(conn, policy)
+    if rule is None:
+        return None
+    where, params = rule
+    stamp = policy.timestamp_column
+    column = f", {stamp}" if stamp else ""
+    rows = conn.execute(f"SELECT rowid{column} FROM {policy.table} WHERE {where} LIMIT ?",
+                        (*params, int(limit))).fetchall()
+    if not rows:
+        return None
+    stamps = [row[1] for row in rows if stamp and row[1] is not None]
+    return {"rowids": [int(row[0]) for row in rows], "newest": max(stamps) if stamps else None}
+
+
+def delete_selected(conn: sqlite3.Connection, policy: RetentionPolicy, found: dict[str, Any]) -> int:
+    """Remove the rows :func:`select_expired` found, if they still qualify. The caller holds the writer lock."""
+    rowids = [int(r) for r in found.get("rowids", ())]
+    if not rowids:
+        return 0
+    guard, params = "", ()
+    if policy.kind in (RetentionKind.TTL, RetentionKind.ORPHAN):
+        rule = _rule(conn, policy)  # cheap to ask again, row by row
+        if rule is None:
+            return 0
+        guard, params = f" AND ({rule[0]})", rule[1]
+    elif found.get("newest") is not None:
+        guard, params = f" AND {policy.timestamp_column} <= ?", (found["newest"],)
+    removed = 0
+    for start in range(0, len(rowids), 500):
+        piece = rowids[start:start + 500]
+        marks = ",".join("?" * len(piece))
+        cursor = conn.execute(f"DELETE FROM {policy.table} WHERE rowid IN ({marks}){guard}", (*piece, *params))
+        removed += int(cursor.rowcount or 0)
+    return removed
 
 
 def _partition_columns(
@@ -727,6 +878,12 @@ def _partition_columns(
     if policy.key_column and policy.key_column not in columns:
         columns.append(policy.key_column)
     return tuple(columns)
+
+
+def _never_null(conn: sqlite3.Connection, table: str, columns: tuple[str, ...]) -> bool:
+    """Whether every one of ``columns`` is declared NOT NULL on this store."""
+    declared = {str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})") if row[3]}
+    return all(column in declared for column in columns)
 
 
 def _has_column(conn: sqlite3.Connection, table: str, column: str) -> bool:
@@ -768,6 +925,7 @@ def run_retention_bounded(
     batch_size: int = BOUNDED_BATCH,
     yield_seconds: float = BOUNDED_YIELD_S,
     max_batches_per_table: int = 500,
+    open_reader: Any = None,
 ) -> dict[str, int]:
     """The same sweep, in pieces, releasing the write lock between each.
 
@@ -776,6 +934,9 @@ def run_retention_bounded(
     point: entering it is what takes the process write lock, so a caller that
     enters it once for the whole sweep holds the lock for the whole sweep,
     however carefully the sweep batches inside.
+
+    With ``open_reader`` (a read-only connection factory) the rows are found before the lock is taken and
+    the lock is held only to remove them.
 
     ``max_batches_per_table`` is a stop, not a target. A policy that keeps
     reporting deletions forever is a bug in that policy, and this pass declining
@@ -786,12 +947,21 @@ def run_retention_bounded(
         table_total = 0
         try:
             for _ in range(max_batches_per_table):
-                with open_connection() as conn:
-                    count = apply_policy(conn, policy, limit=batch_size)
+                if open_reader is None:
+                    with open_connection() as conn:
+                        count = found = apply_policy(conn, policy, limit=batch_size)
+                else:
+                    with open_reader() as reader:
+                        selected = select_expired(reader, policy, batch_size)
+                    if selected is None:
+                        break
+                    with open_connection() as conn:
+                        count = delete_selected(conn, policy, selected)
+                    found = len(selected["rowids"])
                 if count <= 0:
                     break
                 table_total += count
-                if count < batch_size:
+                if found < batch_size:
                     break
                 time.sleep(yield_seconds)
             else:

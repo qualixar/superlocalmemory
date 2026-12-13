@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_codec import decode_embedding
 
 if TYPE_CHECKING:
@@ -192,7 +193,7 @@ class SheafConsistencyChecker:
     def _get_fact_embedding(self, fact_id: str) -> np.ndarray | None:
         """Load a fact's embedding from the database."""
         rows = self._db.execute(
-            "SELECT embedding FROM atomic_facts WHERE fact_id = ?",
+            f"SELECT {_fv.col_expr(self._db, 'embedding')} AS embedding FROM atomic_facts WHERE fact_id = ?",
             (fact_id,),
         )
         if not rows:

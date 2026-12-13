@@ -202,7 +202,7 @@ def _has_tcp_listener(port: int) -> bool:
 
 def wait_for_owned_daemon_shutdown(
     descriptor,
-    timeout: float = 25.0,
+    timeout: float = 120.0,
     *,
     legacy_pid: int | None = None,
     legacy_port: int | None = None,
@@ -211,9 +211,11 @@ def wait_for_owned_daemon_shutdown(
 
     Restart must never spawn a replacement just because the descriptor was
     removed: a graceful shutdown can remove it before Uvicorn releases the
-    port.  The 25-second budget covers Uvicorn's 10-second graceful drain plus
-    SLM worker cleanup. A descriptor carries process creation time, so PID
-    reuse cannot make this wait target an unrelated process.
+    port.  The budget covers Uvicorn's 10-second graceful drain, worker
+    cleanup and a large store on a machine short of memory, where a 4.2.36
+    daemon took about a minute to exit. It returns once the process is gone.
+    A descriptor carries process creation time, so PID reuse cannot make this
+    wait target an unrelated process.
     """
     port = (
         descriptor.port

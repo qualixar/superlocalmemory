@@ -36,6 +36,7 @@ from superlocalmemory.core.langevin_tier import (  # noqa: F401 - re-exported
     _seed_langevin_position,
     langevin_lifecycle,
 )
+from superlocalmemory.storage import fact_vectors as _fv
 
 if TYPE_CHECKING:
     from superlocalmemory.core.config import SLMConfig
@@ -94,23 +95,42 @@ def _persist_lifecycle(
         return 0
     from superlocalmemory.core.lifecycle_state import set_fact_lifecycle_zone
 
-    for fact_id, _lifecycle, position in updates:
-        if position is not None:
-            db.update_fact(fact_id, {"langevin_position": position})
-
-    by_zone: dict[str, list[str]] = {}
-    for fact_id, lifecycle, _position in updates:
-        by_zone.setdefault(str(lifecycle), []).append(fact_id)
-
+    # A chunk at a time, each one short transaction. The callers hand this tens of thousands of facts per
+    # pass: one transaction and one connection per fact took 194 s of a 288 s pass on a 55k-fact store, and a
+    # single IN-list of every fact of a zone fails where SQLite allows few variables (the pass logs a
+    # warning and the tiers are silently not written).
     written = 0
-    for zone, fact_ids in by_zone.items():
-        try:
-            written += set_fact_lifecycle_zone(
-                db, fact_ids, zone, profile_id=profile_id,
-            )
-        except Exception as exc:  # noqa: BLE001 -- maintenance is best-effort
-            logger.warning("lifecycle persist failed for %s: %s", zone, exc)
+    for start in range(0, len(updates), _PERSIST_CHUNK):
+        chunk = updates[start:start + _PERSIST_CHUNK]
+        positions = [(fact_id, position) for fact_id, _lifecycle, position in chunk if position is not None]
+        if positions:
+            _write_positions(db, positions)
+        by_zone: dict[str, list[str]] = {}
+        for fact_id, lifecycle, _position in chunk:
+            by_zone.setdefault(str(lifecycle), []).append(fact_id)
+        for zone, fact_ids in by_zone.items():
+            try:
+                written += set_fact_lifecycle_zone(
+                    db, fact_ids, zone, profile_id=profile_id,
+                )
+            except Exception as exc:  # noqa: BLE001 -- maintenance is best-effort
+                logger.warning("lifecycle persist failed for %s: %s", zone, exc)
     return written
+
+
+#: Facts written per transaction by ``_persist_lifecycle``.
+_PERSIST_CHUNK = 500
+
+
+def _write_positions(db: object, positions: "list[tuple[str, object]]") -> None:
+    """Many Langevin positions in a few transactions; one ``update_fact`` each on a store without the batch
+    method (the small test doubles)."""
+    batch = getattr(db, "update_langevin_positions", None)
+    if callable(batch):
+        batch(positions)
+        return
+    for fact_id, position in positions:
+        db.update_fact(fact_id, {"langevin_position": position})
 
 
 def close_stale_sessions(
@@ -267,7 +287,7 @@ def run_maintenance(
             # Guard: skip entirely when nothing needs backfilling.
             null_rows = db.execute(
                 "SELECT count(*) AS c FROM atomic_facts "
-                "WHERE embedding IS NULL AND profile_id = ?",
+                f"WHERE {_fv.col_expr(db, 'embedding')} IS NULL AND profile_id = ?",
                 (profile_id,),
             )
             null_count = int(null_rows[0]["c"]) if null_rows else 0
@@ -335,35 +355,40 @@ def run_maintenance(
 
             damaged_positions = damaged_ids(db, "atomic_facts", "fact_id", profile_id,
                                             "langevin_position")
-            for f in facts:
-                if f.langevin_position is not None:
-                    continue
-                if f.fact_id in damaged_positions and keep_bytes(
-                        db, "atomic_facts", "fact_id", f.fact_id, profile_id,
-                        ("langevin_position",)):
-                    continue
-                age_days = _age_days(f.created_at)
-                # The seed is now a measurement of this fact's retention, not
-                # a guess to be annealed. The 50-step burn-in that used to
-                # follow was there to anneal a seed that carried almost no
-                # information -- it added sd 0.1225 of thermal noise against
-                # 0.1120 of total signal, and moved the mean radius from
-                # 0.6076 to 0.7515, i.e. it aged every memory on creation.
-                # Fifty steps of simulated neglect applied to a fact four
-                # seconds old is not what the README describes. GitHub #136.
-                position = _seed_langevin_position(
-                    f.access_count, age_days, f.importance,
-                    config.math.langevin_temperature, _LANGEVIN_DIM,
-                    fact_id=f.fact_id, curve=tier_curve,
-                )
-                lifecycle = langevin_lifecycle(
-                    f.access_count, age_days, f.importance, tier_curve,
-                )
-                _persist_lifecycle(
-                    db, profile_id, [(f.fact_id, lifecycle, position)],
-                )
-                f.langevin_position = position  # update in-memory for step 1b
-                backfilled += 1
+            seeded: list[tuple[str, str, object]] = []
+            try:
+                for f in facts:
+                    if f.langevin_position is not None:
+                        continue
+                    if f.fact_id in damaged_positions and keep_bytes(
+                            db, "atomic_facts", "fact_id", f.fact_id, profile_id,
+                            ("langevin_position",)):
+                        continue
+                    age_days = _age_days(f.created_at)
+                    # The seed is now a measurement of this fact's retention, not
+                    # a guess to be annealed. The 50-step burn-in that used to
+                    # follow was there to anneal a seed that carried almost no
+                    # information -- it added sd 0.1225 of thermal noise against
+                    # 0.1120 of total signal, and moved the mean radius from
+                    # 0.6076 to 0.7515, i.e. it aged every memory on creation.
+                    # Fifty steps of simulated neglect applied to a fact four
+                    # seconds old is not what the README describes. GitHub #136.
+                    position = _seed_langevin_position(
+                        f.access_count, age_days, f.importance,
+                        config.math.langevin_temperature, _LANGEVIN_DIM,
+                        fact_id=f.fact_id, curve=tier_curve,
+                    )
+                    lifecycle = langevin_lifecycle(
+                        f.access_count, age_days, f.importance, tier_curve,
+                    )
+                    seeded.append((f.fact_id, lifecycle, position))
+                    if len(seeded) >= _PERSIST_CHUNK:
+                        _persist_lifecycle(db, profile_id, seeded)
+                        seeded = []
+                    f.langevin_position = position  # update in-memory for step 1b
+                    backfilled += 1
+            finally:  # what was computed is written even if the loop stops part way
+                _persist_lifecycle(db, profile_id, seeded)
 
             counts["langevin_backfilled"] = backfilled
             if backfilled:
@@ -417,37 +442,42 @@ def run_maintenance(
                 base_temperature=config.math.langevin_temperature,
             )
             coupled_count = 0
+            coupled_updates: list[tuple[str, str, object]] = []
 
-            for f in facts:
-                if f.langevin_position is None or f.fisher_variance is None:
-                    continue
-                eff_temp = coupling.get_effective_temperature(
-                    f.fisher_variance, f.access_count,
-                )
-                # Re-run Langevin step with Fisher-coupled temperature
-                # only if it differs meaningfully from the base temperature
-                if abs(eff_temp - config.math.langevin_temperature) > 0.01:
-                    from superlocalmemory.math.langevin import LangevinDynamics
-
-                    coupled_ld = LangevinDynamics(
-                        dim=8,
-                        dt=config.math.langevin_dt,
-                        temperature=eff_temp,
+            try:
+                for f in facts:
+                    if f.langevin_position is None or f.fisher_variance is None:
+                        continue
+                    eff_temp = coupling.get_effective_temperature(
+                        f.fisher_variance, f.access_count,
                     )
-                    age_days = _age_days(f.created_at)
-                    (coupled,) = _langevin_pass(coupled_ld, [{
-                        "fact_id": f.fact_id,
-                        "position": f.langevin_position,
-                        "access_count": f.access_count,
-                        "age_days": age_days,
-                        "importance": f.importance,
-                    }], tier_curve)
-                    new_pos, lifecycle = coupled["position"], coupled["lifecycle"]
-                    _persist_lifecycle(
-                        db, profile_id, [(f.fact_id, lifecycle, new_pos)],
-                    )
-                    coupled_count += 1
+                    # Re-run Langevin step with Fisher-coupled temperature
+                    # only if it differs meaningfully from the base temperature
+                    if abs(eff_temp - config.math.langevin_temperature) > 0.01:
+                        from superlocalmemory.math.langevin import LangevinDynamics
 
+                        coupled_ld = LangevinDynamics(
+                            dim=8,
+                            dt=config.math.langevin_dt,
+                            temperature=eff_temp,
+                        )
+                        age_days = _age_days(f.created_at)
+                        (coupled,) = _langevin_pass(coupled_ld, [{
+                            "fact_id": f.fact_id,
+                            "position": f.langevin_position,
+                            "access_count": f.access_count,
+                            "age_days": age_days,
+                            "importance": f.importance,
+                        }], tier_curve)
+                        new_pos, lifecycle = coupled["position"], coupled["lifecycle"]
+                        coupled_updates.append((f.fact_id, lifecycle, new_pos))
+                        if len(coupled_updates) >= _PERSIST_CHUNK:
+                            _persist_lifecycle(db, profile_id, coupled_updates)
+                            coupled_updates = []
+                        coupled_count += 1
+
+            finally:  # what was computed is written even if the loop stops part way
+                _persist_lifecycle(db, profile_id, coupled_updates)
             counts["fisher_coupled"] = coupled_count
         except Exception as exc:
             logger.warning("Fisher-Langevin coupling failed: %s", exc)
@@ -566,43 +596,50 @@ def run_maintenance(
             }
 
             elc_count = 0
-            for f in facts:
-                if f.fisher_variance is None or f.langevin_position is None:
-                    continue
-                # Prefer real last-access timestamp; fall back to created_at.
-                raw_ts = last_accessed_map.get(f.fact_id) or f.created_at
-                hours_since = _age_days(raw_ts) * 24.0
-                state = coupling.compute_coupled_state(
-                    fact_id=f.fact_id,
-                    fisher_variance=np.asarray(f.fisher_variance, dtype=np.float64),
-                    langevin_radius=float(np.linalg.norm(f.langevin_position)),
-                    access_count=f.access_count,
-                    importance=f.importance,
-                    confirmation_count=f.evidence_count,
-                    emotional_salience=0.0,
-                    hours_since_last_access=hours_since,
-                )
-                # Remap ELC zone vocabulary to atomic_facts CHECK constraint.
-                # EbbinghausCurve returns 'archive'/'forgotten'; schema only allows
-                # 'active|warm|cold|archived'.
-                zone = _ELC_ZONE_REMAP.get(state.lifecycle_zone, state.lifecycle_zone)
-                if zone not in _VALID_LIFECYCLE_ZONES:
-                    logger.warning(
-                        "ELC returned unknown lifecycle zone %r for fact %s — skipping",
-                        state.lifecycle_zone, f.fact_id,
+            zone_changes: list[tuple[str, str, object]] = []
+            try:
+                for f in facts:
+                    if f.fisher_variance is None or f.langevin_position is None:
+                        continue
+                    # Prefer real last-access timestamp; fall back to created_at.
+                    raw_ts = last_accessed_map.get(f.fact_id) or f.created_at
+                    hours_since = _age_days(raw_ts) * 24.0
+                    state = coupling.compute_coupled_state(
+                        fact_id=f.fact_id,
+                        fisher_variance=np.asarray(f.fisher_variance, dtype=np.float64),
+                        langevin_radius=float(np.linalg.norm(f.langevin_position)),
+                        access_count=f.access_count,
+                        importance=f.importance,
+                        confirmation_count=f.evidence_count,
+                        emotional_salience=0.0,
+                        hours_since_last_access=hours_since,
                     )
-                    continue
-                # Count fact as processed regardless of whether we write.
-                elc_count += 1
-                # Skip write when zone hasn't changed — avoids O(N) UPDATEs per tick.
-                current_zone = (
-                    f.lifecycle.value
-                    if hasattr(f.lifecycle, "value")
-                    else str(f.lifecycle)
-                )
-                if zone == current_zone:
-                    continue
-                _persist_lifecycle(db, profile_id, [(f.fact_id, zone, None)])
+                    # Remap ELC zone vocabulary to atomic_facts CHECK constraint.
+                    # EbbinghausCurve returns 'archive'/'forgotten'; schema only allows
+                    # 'active|warm|cold|archived'.
+                    zone = _ELC_ZONE_REMAP.get(state.lifecycle_zone, state.lifecycle_zone)
+                    if zone not in _VALID_LIFECYCLE_ZONES:
+                        logger.warning(
+                            "ELC returned unknown lifecycle zone %r for fact %s — skipping",
+                            state.lifecycle_zone, f.fact_id,
+                        )
+                        continue
+                    # Count fact as processed regardless of whether we write.
+                    elc_count += 1
+                    # Skip write when zone hasn't changed — avoids O(N) UPDATEs per tick.
+                    current_zone = (
+                        f.lifecycle.value
+                        if hasattr(f.lifecycle, "value")
+                        else str(f.lifecycle)
+                    )
+                    if zone == current_zone:
+                        continue
+                    zone_changes.append((f.fact_id, zone, None))
+                    if len(zone_changes) >= _PERSIST_CHUNK:
+                        _persist_lifecycle(db, profile_id, zone_changes)
+                        zone_changes = []
+            finally:  # what was computed is written even if the loop stops part way
+                _persist_lifecycle(db, profile_id, zone_changes)
             counts["ebbinghaus_coupled"] = elc_count
         except Exception as exc:
             logger.warning("Ebbinghaus-Langevin coupling failed: %s", exc)

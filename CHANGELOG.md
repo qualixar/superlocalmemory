@@ -5,6 +5,45 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.37] — A large memory store stays fast and gets smaller
+
+**Upgrading changes the store.** Schema 86 is applied on first start. Vectors then move into their own table in the background, and redundant provenance rows are removed a few at a time. The freed space goes back to the disk by itself: once, at a daemon start when nothing else has the store open, and a little every minute after that. `slm db vacuum` does the first step by hand, with SuperLocalMemory stopped. `SLM_AUTO_VACUUM=0` switches the automatic step off. To go back to 4.2.36, run `slm db restore-inline-vectors`, then `slm db backfill-lineage`, then `slm db prepare-downgrade`.
+
+### Changed
+
+- Vectors live in `fact_vectors`, so the memory table that every search reads is far smaller.
+- At the default `diagnostics.level` (`standard`), provenance is stored for facts and worked out on demand for graph edges, summaries, scenes and the search index.
+- A save's write goes ahead of background writes, so it no longer queues behind maintenance.
+- A supervised background process does the graph metrics, entity communities, learning miners and the retention search. SuperLocalMemory alone still writes the store. `SLM_BACKGROUND_PROCESS=0` turns it off.
+- Recall no longer waits for a model worker to start.
+- The supersedes-chain collapse is bounded per pass and leaves very large hubs as they are.
+
+### Added
+
+- `slm db size`, `slm db vacuum`, `slm db prune-lineage`, `slm db backfill-lineage`, `slm db restore-inline-vectors`.
+- `GET /api/background/status` (full detail for whoever may manage the daemon).
+- `slm doctor` and the dashboard say when the background process is in trouble.
+
+### Fixed
+
+- **macOS: a daemon started at login or by `launchd` read the disk about seventy times slower than one started by hand**, so recall on a large store could time out and a first start after an upgrade could run for hours. The job now says `ProcessType: Interactive`. An existing job is updated and reloaded once when the daemon starts.
+- `slm restart` and `slm serve stop` now wait up to two minutes for a daemon that accepted the stop to exit. On a large store it could take longer than the old 25 seconds, and the restart reported failure.
+- The Cursor plugin, and the Claude plugin's `uvx` fallback, no longer fail to install on a machine whose Python is 3.15: they now ask `uvx` for Python 3.12 to 3.14.
+- Maintenance holds the write lock for much less time.
+- Mining behaviour patterns no longer keeps the store locked while it reads.
+- A worker released under memory pressure is no longer counted as a crash.
+- A keychain that cannot be reached, or that refuses a secret, no longer leaves it in a plain file.
+- A model switch no longer fails, or leaves an old vector behind, when memories are saved or erased while it runs.
+
+### Security
+
+- `orjson` is no longer a dependency. Every release of it up to 3.13.0, the newest, carries PYSEC-2026-4403, 4405 and 4406, and SuperLocalMemory never imported it. `pip install --upgrade` leaves an already installed copy in place; `pip uninstall orjson` removes it if nothing else of yours needs it.
+
+### Known limits
+
+- On a large store a save can take more than 300 ms to answer while recalls run, because it waits up to 1.2 s to make the memory searchable by meaning. The memory is on disk and searchable by its words before that.
+- A new store grows about as fast as it did on 4.2.36. The space savings are for stores that already hold data.
+
 ## [4.2.36] — Deleting a profile works on a long-used data folder, and `llm.reasoning_effort`
 
 Nothing to migrate. A profile that could not be deleted before (HTTP 409 "no recorded decision for ...") can now be deleted.

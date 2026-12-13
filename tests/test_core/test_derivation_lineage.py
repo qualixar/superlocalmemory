@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from superlocalmemory.core.evidence_bundle import export_evidence_bundle
 from superlocalmemory.core.ingestion_command import (
     IngestionCommand,
@@ -16,6 +18,14 @@ from superlocalmemory.storage.migrations import (
     M018_ingestion_operations,
     M019_derivation_lineage,
 )
+
+
+@pytest.fixture(autouse=True)
+def _every_kind_of_lineage_is_stored(monkeypatch):
+    """These tests are about the lineage ``diagnostics.level = full`` stores for edges,
+    summaries, scenes and the lexical index; ``standard`` derives those on demand
+    (tests/test_diagnostics/test_lineage_scope.py)."""
+    monkeypatch.setenv("SLM_DIAGNOSTICS_LEVEL", "full")
 
 
 def _db(path: Path) -> DatabaseManager:

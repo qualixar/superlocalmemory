@@ -94,6 +94,13 @@ class RepairBusy(RuntimeError):
     """Another repair is running in this process."""
 
 
+class UndoExpired(RepairBusy):
+    """The run's undo copies were deleted by the retention pass; nothing was changed.
+
+    A ``RepairBusy`` on purpose: it is the refusal type the daemon route and the CLI
+    already turn into a 409 with this message, so no caller needs a new branch."""
+
+
 #: One repair at a time per process (the daemon serves the HTTP route).
 _ONE_RUN = threading.Lock()
 
@@ -670,6 +677,11 @@ class Repair:
         conn = self._connect()
         try:
             receipts.ensure_tables(conn)
+            expired = receipts.expired_on(conn, run_id)
+            if expired:
+                raise UndoExpired(
+                    f"the undo copies of run {run_id} expired on {expired[:10]}; restore a "
+                    "backup taken before the repair instead. Nothing was changed.")
             # Removed orphans had no parent by definition: putting them back
             # restores that state exactly, so foreign keys are off for this.
             conn.execute("PRAGMA foreign_keys=OFF")
@@ -688,4 +700,4 @@ class Repair:
             conn.close()
 
 
-__all__ = ["Limits", "Repair", "RepairBusy"]
+__all__ = ["Limits", "Repair", "RepairBusy", "UndoExpired"]

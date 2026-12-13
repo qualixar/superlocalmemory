@@ -33,6 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from superlocalmemory.core.keep_worthiness import KEEP_THRESHOLD
+from superlocalmemory.storage import fact_vectors as _fv
 
 logger = logging.getLogger(__name__)
 
@@ -159,7 +160,7 @@ def measure(db_path: str | Path) -> MemoryHealth:
         missing_vec = _count(
             conn,
             f"SELECT COUNT(*) FROM atomic_facts "
-            f"WHERE embedding IS NULL AND {settled}",
+            f"WHERE {_fv.col_expr(conn, 'embedding')} IS NULL AND {settled}",
         )
 
         findable, verified = _findable(conn, live_clause, index_readable, unavailable)

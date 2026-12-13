@@ -235,10 +235,27 @@ def _lineage_coverage(
     return coverage
 
 
+def _fact_scope(db: Any) -> bool:
+    """Whether this store keeps lineage for facts only (``diagnostics.level = standard``)."""
+    from superlocalmemory.core.config import diagnostics_for_db
+
+    return diagnostics_for_db(db).lineage_scope == "fact"
+
+
 def export_evidence_bundle(
     db: Any, profile_id: str, destination: str | Path,
 ) -> dict:
-    """Export deterministic JSONL truth plus a checksum manifest."""
+    """Export deterministic JSONL truth plus a checksum manifest.
+
+    A store that keeps lineage for facts only (``standard``) does not store the
+    lineage of its edges, summaries, scenes and lexical rows, so the export works
+    it out from the graph and the fact lineage. What it derives is every such
+    object that touches an operation's facts *at export time*: a superset of what a
+    ``full`` store wrote at save time (an edge added later, or one that links a new
+    fact to an old one, is attributed too), minus objects pruned since. For a graph
+    that was complete before either capture the two exports are equal; over time
+    they are not, and the derived one is the larger.
+    """
     from superlocalmemory.infra.private_files import make_private_dir
 
     root = Path(destination)
@@ -250,6 +267,14 @@ def export_evidence_bundle(
     rows_by_file: dict[str, list[dict]] = {}
     for filename, table, order in _TABLES:
         rows_by_file[filename] = _rows_for_profile(db, table, profile_id, order)
+    if _fact_scope(db):
+        from superlocalmemory.core.derivation_lineage import (
+            derive_lineage_rows,
+            merge_derived_lineage,
+        )
+
+        rows_by_file["derivation_lineage.jsonl"] = merge_derived_lineage(
+            rows_by_file["derivation_lineage.jsonl"], derive_lineage_rows(db, profile_id))
 
     spans, span_map, unresolved = _source_spans(
         rows_by_file["ingestion_operations.jsonl"],
@@ -417,6 +442,7 @@ def import_evidence_bundle(
         export_evidence_bundle(db, profile_id, rollback_dir)
 
     delete_order = tuple(reversed(_TABLES[1:]))
+    facts_only = _fact_scope(db)
     with db.transaction():
         if replace:
             for _filename, table, _order in delete_order:
@@ -425,7 +451,11 @@ def import_evidence_bundle(
         for filename, table, _order in _TABLES:
             if not _table_exists(db, table):
                 continue
-            _insert_rows(db, table, _load_jsonl(Path(bundle) / filename), profile_id)
+            rows = _load_jsonl(Path(bundle) / filename)
+            if facts_only and table == "derivation_lineage":
+                # What this store derives on demand is not stored (see export).
+                rows = [row for row in rows if row.get("object_type") == "fact"]
+            _insert_rows(db, table, rows, profile_id)
     return verify_evidence_bundle(bundle)
 
 

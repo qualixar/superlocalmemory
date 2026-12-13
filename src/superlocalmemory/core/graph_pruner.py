@@ -31,7 +31,6 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger("superlocalmemory.graph_pruner")
 
-_CHAIN_BATCH_LIMIT = 10_000
 # v3.4.59: Nodes with more than this many total edges (in+out) are hub nodes.
 # SA and entity_graph channels cap fan-out at 30/node, so edges beyond this
 # threshold provide zero additional recall signal while bloating the graph.
@@ -197,6 +196,9 @@ def _batch_delete_by_ids(
                 f"DELETE FROM {table} WHERE {id_col} IN ({ph})",
                 tuple(batch),
             )
+            # Rows actually deleted by that statement, not the number asked for: an id that is already
+            # gone counts for nothing, and the stats used to say otherwise.
+            deleted = int(db.execute("SELECT changes() AS n")[0]["n"])
             # Inside the same transaction as the delete. The graph also lives in
             # a second store, which no SQLite transaction can reach, so the
             # durable record of "these facts need re-projecting" has to be as
@@ -204,7 +206,7 @@ def _batch_delete_by_ids(
             # serving edges this function just removed, and a search walks a hop
             # that no longer exists.
             _enqueue_reprojection(db, endpoints)
-        removed += len(batch)
+        removed += deleted
         if start + _BATCH_SIZE < len(ids):
             time.sleep(_BATCH_YIELD_S)
     return removed
@@ -372,25 +374,24 @@ def _remove_duplicate_edges_batched(
     db: "DatabaseManager",
     profile_id: str,
 ) -> int:
-    """Remove duplicate edges (same source+target+type), keeping highest weight."""
+    """Remove duplicate edges (same source+target+type), keeping the highest weight (then the lowest id).
+
+    One ordered pass over ``idx_edges_exists_check`` with a window function. The correlated
+    ``NOT IN (... MAX(weight) ...)`` it replaces took about 24 s on a 767k-edge store.
+    """
     rows = db.execute(
         """
-        SELECT edge_id FROM graph_edges ge_outer
-        WHERE profile_id = ?
-          AND edge_id NOT IN (
-            SELECT edge_id FROM graph_edges ge1
+        SELECT edge_id FROM (
+            SELECT edge_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY source_id, target_id, edge_type
+                       ORDER BY weight DESC, edge_id
+                   ) AS rn
+            FROM graph_edges
             WHERE profile_id = ?
-              AND weight = (
-                SELECT MAX(weight) FROM graph_edges ge2
-                WHERE ge2.source_id = ge1.source_id
-                  AND ge2.target_id = ge1.target_id
-                  AND ge2.edge_type = ge1.edge_type
-                  AND ge2.profile_id = ge1.profile_id
-              )
-            GROUP BY source_id, target_id, edge_type
-          )
+        ) WHERE rn > 1
         """,
-        (profile_id, profile_id),
+        (profile_id,),
     )
     ids = [dict(r)["edge_id"] for r in rows]
     if not ids:
@@ -402,64 +403,47 @@ def _collapse_supersedes_chains_batched(
     db: "DatabaseManager",
     profile_id: str,
 ) -> int:
-    """Collapse supersedes chains: A→B, B→C becomes A→C (B→C removed)."""
-    rows = db.execute(
-        """
-        SELECT e1.edge_id AS e1_id, e1.source_id AS a, e1.target_id AS b,
-               e1.weight AS e1_weight,
-               e2.edge_id AS e2_id, e2.target_id AS c
-        FROM graph_edges e1
-        JOIN graph_edges e2 ON e1.target_id = e2.source_id
-        WHERE e1.edge_type = 'supersedes'
-          AND e2.edge_type = 'supersedes'
-          AND e1.profile_id = ?
-          AND e2.profile_id = ?
-        LIMIT ?
-        """,
-        (profile_id, profile_id, _CHAIN_BATCH_LIMIT),
-    )
-    chains = [dict(r) for r in rows]
-    if not chains:
-        return 0
+    """Collapse supersedes chains to a fixed point: A->B, B->C becomes A->B + A->C (B->C removed).
 
-    if len(chains) >= _CHAIN_BATCH_LIMIT:
-        logger.warning(
-            "Supersedes chain collapse hit limit (%d). "
-            "More chains may exist — will process in next cycle.",
-            _CHAIN_BATCH_LIMIT,
-        )
+    The plan is worked out in memory (``graph_collapse.plan_collapse``) from one read of the profile's
+    supersedes edges and only the net change is written: shortcuts first, then the deletions, so a path
+    between two facts is never missing in between. Returns the number of edges actually deleted.
+    """
+    from superlocalmemory.core.graph_collapse import plan_collapse
 
+    # Read, plan and write in ONE transaction that owns the write lock: a plan made from an earlier read
+    # could put back a path through a fact erased in between, and delete the edge between two that remain.
     now = datetime.now(UTC).isoformat()
-    delete_ids: list[str] = []
-    insert_rows: list[tuple] = []
-
-    for chain in chains:
-        delete_ids.append(chain["e2_id"])
-        new_edge_id = uuid.uuid4().hex[:16]
-        insert_rows.append((
-            new_edge_id, profile_id,
-            chain["a"], chain["c"],
-            "supersedes", chain["e1_weight"] or 1.0, now,
-        ))
-
-    # Delete B→C edges in batches, then insert A→C shortcuts
-    removed = _batch_delete_by_ids(db, "graph_edges", delete_ids)
-
-    for start in range(0, len(insert_rows), _BATCH_SIZE):
-        batch = insert_rows[start:start + _BATCH_SIZE]
-        with db.transaction():
-            for row in batch:
-                db.execute(
-                    "INSERT OR IGNORE INTO graph_edges "
-                    "(edge_id, profile_id, source_id, target_id, "
-                    " edge_type, weight, created_at) "
-                    "VALUES (?,?,?,?,?,?,?)",
-                    row,
-                )
-        if start + _BATCH_SIZE < len(insert_rows):
-            time.sleep(_BATCH_YIELD_S)
-
-    return removed
+    deleted = 0
+    with db.transaction(immediate=True):
+        rows = db.execute(
+            "SELECT edge_id, source_id, target_id, weight FROM graph_edges "
+            "WHERE profile_id = ? AND edge_type = 'supersedes' AND source_id != target_id",
+            (profile_id,),
+        )
+        plan = plan_collapse((r["edge_id"], r["source_id"], r["target_id"], r["weight"]) for r in rows)
+        if not plan:
+            return 0
+        for edge_id, weight in plan.reweight:
+            db.execute("UPDATE graph_edges SET weight = ? WHERE edge_id = ? AND weight < ?",
+                       (weight, edge_id, weight))
+        for source, target, weight in plan.insert:  # shortcuts first: a path is never missing in between
+            db.execute(
+                "INSERT INTO graph_edges "
+                "(edge_id, profile_id, source_id, target_id, edge_type, weight, created_at) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (uuid.uuid4().hex[:16], profile_id, source, target, "supersedes", weight, now),
+            )
+        doomed = list(plan.delete_ids)
+        for start in range(0, len(doomed), _BATCH_SIZE):
+            chunk = doomed[start:start + _BATCH_SIZE]
+            db.execute(f"DELETE FROM graph_edges WHERE edge_id IN ({','.join('?' for _ in chunk)})",
+                       tuple(chunk))
+            deleted += int(db.execute("SELECT changes() AS n")[0]["n"])
+    if plan.capped:
+        logger.info("Supersedes chain collapse wrote %d shortcuts and continues on the next cycle.",
+                    len(plan.insert))
+    return deleted
 
 
 def _cap_node_degree_batched(
@@ -730,126 +714,6 @@ def _remove_self_loops(
         (profile_id,),
     )
     return c.rowcount
-
-
-def _remove_duplicate_edges(
-    c: sqlite3.Cursor,
-    profile_id: str,
-    dry_run: bool,
-) -> int:
-    """Remove duplicate edges (same source+target+type), keeping highest weight.
-
-    Uses correlated subquery for SQLite 3.22+ compatibility (no window functions).
-    """
-    if dry_run:
-        # Count actual edges to be deleted (total - groups = excess edges)
-        c.execute("""
-            SELECT
-                (SELECT COUNT(*) FROM graph_edges WHERE profile_id = ?) -
-                (SELECT COUNT(*) FROM (
-                    SELECT source_id, target_id, edge_type
-                    FROM graph_edges WHERE profile_id = ?
-                    GROUP BY source_id, target_id, edge_type
-                )) as cnt
-        """, (profile_id, profile_id))
-        return max(c.fetchone()["cnt"], 0)
-
-    # Keep the edge with highest weight per (source, target, type).
-    # Portable: no ROW_NUMBER() OVER, works on SQLite 3.22+.
-    c.execute("""
-        DELETE FROM graph_edges
-        WHERE profile_id = ?
-          AND edge_id NOT IN (
-            SELECT edge_id FROM graph_edges ge1
-            WHERE profile_id = ?
-              AND weight = (
-                SELECT MAX(weight) FROM graph_edges ge2
-                WHERE ge2.source_id = ge1.source_id
-                  AND ge2.target_id = ge1.target_id
-                  AND ge2.edge_type = ge1.edge_type
-                  AND ge2.profile_id = ge1.profile_id
-              )
-            GROUP BY source_id, target_id, edge_type
-          )
-    """, (profile_id, profile_id))
-    return c.rowcount
-
-
-def _collapse_supersedes_chains(
-    c: sqlite3.Cursor,
-    profile_id: str,
-    dry_run: bool,
-) -> int:
-    """Collapse supersedes chains: if A supersedes B and B supersedes C,
-    remove B→C edge AND create A→C shortcut edge.
-
-    Preserves reachability: A can still reach C via the new direct edge.
-    """
-    c.execute("""
-        SELECT e1.edge_id as e1_id, e1.source_id as a, e1.target_id as b,
-               e1.weight as e1_weight,
-               e2.edge_id as e2_id, e2.target_id as c
-        FROM graph_edges e1
-        JOIN graph_edges e2 ON e1.target_id = e2.source_id
-        WHERE e1.edge_type = 'supersedes'
-          AND e2.edge_type = 'supersedes'
-          AND e1.profile_id = ?
-          AND e2.profile_id = ?
-        LIMIT ?
-    """, (profile_id, profile_id, _CHAIN_BATCH_LIMIT))
-
-    chains = c.fetchall()
-    if not chains:
-        return 0
-
-    if len(chains) >= _CHAIN_BATCH_LIMIT:
-        logger.warning(
-            "Supersedes chain collapse hit limit (%d). "
-            "More chains may exist — will process in next cycle.",
-            _CHAIN_BATCH_LIMIT,
-        )
-
-    if dry_run:
-        return len(chains)
-
-    # Collect IDs for batch operations
-    delete_ids: list[str] = []
-    insert_rows: list[tuple] = []
-    now = datetime.now(UTC).isoformat()
-
-    for chain in chains:
-        a_id = chain["a"]
-        c_id = chain["c"]
-        e2_id = chain["e2_id"]
-        weight = chain["e1_weight"] or 1.0
-
-        delete_ids.append(e2_id)
-
-        # Create A→C shortcut edge (preserves reachability)
-        new_edge_id = uuid.uuid4().hex[:16]
-        insert_rows.append((
-            new_edge_id, profile_id, a_id, c_id,
-            "supersedes", weight, now,
-        ))
-
-    # Batch DELETE: remove all B→C intermediate edges
-    for i in range(0, len(delete_ids), 500):
-        batch = delete_ids[i:i + 500]
-        placeholders = ",".join("?" * len(batch))
-        c.execute(
-            f"DELETE FROM graph_edges WHERE edge_id IN ({placeholders})",
-            batch,
-        )
-
-    # Batch INSERT: add all A→C shortcut edges
-    c.executemany(
-        "INSERT OR IGNORE INTO graph_edges "
-        "(edge_id, profile_id, source_id, target_id, edge_type, weight, created_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?)",
-        insert_rows,
-    )
-
-    return len(delete_ids)
 
 
 def _cap_node_degree(

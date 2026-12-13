@@ -89,7 +89,8 @@ from pathlib import Path
 #: M083 (compiled pages, citations and the Markdown projection's records, WS-6) is additive, floor 51.
 #: M084 (decision log: who decided what, through which channel, and the undo, D-49) is additive, floor 51.
 #: M085 (import runs: one row per file brought in, and the memories it saved, WS-9) is additive, floor 51.
-SUPPORTED_SCHEMA_VERSION: int = 85
+#: M086 (fact_vectors: side table and triggers for the cold vector columns, WP-8) is additive, floor 51.
+SUPPORTED_SCHEMA_VERSION: int = 86
 
 
 class SchemaVersionError(RuntimeError):

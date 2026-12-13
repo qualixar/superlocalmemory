@@ -135,6 +135,7 @@ class TestAssignToExistingScene:
                 }
                 for index in range(300)
             ],
+            [],  # whether vectors have their own table, asked while building the anchor query
             [],
             [],
             [],  # saving a scene checks, by its id, whether its stored list is damaged
@@ -152,7 +153,7 @@ class TestAssignToExistingScene:
         assert "LIMIT ?" in candidate_sql
         assert candidate_params == ("default", 256)
 
-        live_sql, live_params = db.execute.call_args_list[1].args
+        live_sql, live_params = db.execute.call_args_list[2].args
         assert "ms.scene_id IN" in live_sql
         assert len(live_params) == 257
 

@@ -26,18 +26,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
-from superlocalmemory.infra import proc_memory
+from superlocalmemory.infra import proc_memory, worker_roles
 from superlocalmemory.infra.data_root import state_path
 
 logger = logging.getLogger("superlocalmemory.health_monitor")
 
-# Command-line marker of the picture worker, which has its own memory cap.
-_PICTURE_IDENTIFIER = "multimodal_worker.py"
-_RERANKER_IDENTIFIER = "superlocalmemory.core.reranker_worker"
 #: What memory pressure releases, least harm first: the picture worker serves only
 #: pictures and documents; without the reranker, recall keeps its fusion order.
 #: The embedder is never released here (it pauses itself, ``core.embedding_memory``).
-_PRESSURE_RELEASE_ORDER = (_PICTURE_IDENTIFIER, _RERANKER_IDENTIFIER)
+#: Workers are matched by ROLE (the marker set at spawn, ``infra.worker_roles``), never by a
+#: substring of a truncated command line.
+_PRESSURE_RELEASE_ORDER = worker_roles.PRESSURE_RELEASE_ORDER
 #: Seconds a released worker gets to exit before it is killed (routing only).
 _STOP_GRACE_S = 3.0
 
@@ -50,18 +49,35 @@ except ImportError:
     logger.info("psutil not available — health monitoring limited")
 
 
+def _exited_within(proc, seconds: float) -> bool:
+    """Whether ``proc`` is over, without collecting its exit status.
+
+    ``psutil.Process.wait`` on a child of ours reaps it, and the owner's ``Popen`` then
+    reports exit code 0: the background worker's supervisor counted every deliberate
+    memory release as a crash, five of which open its breaker for half an hour.
+    """
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            if not proc.is_running() or proc.status() == psutil.STATUS_ZOMBIE:
+                return True
+        except psutil.NoSuchProcess:
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.05)
+
+
 def stop_process(pid: int, grace_s: float = _STOP_GRACE_S) -> bool:
     """Ask a worker to exit, and kill it if it has not within ``grace_s``."""
     try:
         proc = psutil.Process(pid)
         proc.terminate()
-        try:
-            proc.wait(timeout=grace_s)
-        except psutil.TimeoutExpired:
+        if not _exited_within(proc, grace_s):
             proc.kill()
-            proc.wait(timeout=grace_s)
+            return _exited_within(proc, grace_s)
         return True
-    except (psutil.NoSuchProcess, psutil.TimeoutExpired):
+    except psutil.NoSuchProcess:
         return False
     except psutil.AccessDenied:
         logger.warning("could not stop worker PID %d: access denied", pid)
@@ -126,17 +142,40 @@ def setup_structured_logging(log_dir: Path | None = None) -> None:
     _json_logger.addHandler(handler)
 
 
+def _diagnostics():
+    """This store's diagnostics settings, or None when they cannot be read (then everything is logged)."""
+    try:
+        from superlocalmemory.core.config import load_diagnostics_config
+
+        return load_diagnostics_config()
+    except Exception:  # noqa: BLE001 - bookkeeping settings must never stop the monitor
+        return None
+
+
 def log_structured(**fields) -> None:
     """Emit a structured JSON log entry.
 
     Always includes: timestamp, level. Caller provides the rest.
     Example fields: worker_pid, memory_rss_mb, operation, latency_ms, message.
+
+    At ``diagnostics.level=standard`` entries below WARNING are dropped, except one the caller has
+    already decided to write (``_gated=True``: the health line, see ``log_policy.HealthLineGate``).
+    ``full`` writes everything, as 4.2.36 did.
     """
     if _json_logger is None:
         return
+    gated = fields.pop("_gated", False)
+    level = fields.pop("level", "info")
+    if not gated:
+        cfg = _diagnostics()
+        if cfg is not None:
+            from superlocalmemory.infra import log_policy
+
+            if not log_policy.structured_entry_passes(level, cfg):
+                return
     entry = {
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "level": fields.pop("level", "info"),
+        "level": level,
         **fields,
     }
     try:
@@ -248,11 +287,13 @@ class HealthMonitor:
         for child in proc.children(recursive=True):
             try:
                 cmdline = " ".join(child.cmdline()).lower()
-                if any(ident in cmdline for ident in self._WORKER_IDENTIFIERS):
+                role = worker_roles.role_of(child, cmdline)  # the FULL command line, never a cut one
+                if role is not None or any(ident in cmdline for ident in self._WORKER_IDENTIFIERS):
                     slm_workers.append({
                         "pid": child.pid,
                         "rss_mb": round(proc_memory.process_memory_mb(child.pid), 1),
-                        "cmdline": cmdline[:200],
+                        "role": role,
+                        "cmdline": cmdline[:200],  # for logs only: nothing decides on it
                     })
             except (psutil.NoSuchProcess, psutil.AccessDenied):
                 continue
@@ -273,7 +314,7 @@ class HealthMonitor:
         cap_mb = media_models.watchdog_limit_mb(media_models.DEFAULT_RSS_LIMIT_MB)
         return [
             w for w in slm_workers
-            if not (_PICTURE_IDENTIFIER in w["cmdline"] and 0 < cap_mb and w["rss_mb"] <= cap_mb)
+            if not (worker_roles.role_of_entry(w) == worker_roles.PICTURE and 0 < cap_mb and w["rss_mb"] <= cap_mb)
         ]
 
     def _enforce_budget(self, total_rss_mb: float, counted: list[dict]) -> None:
@@ -284,7 +325,7 @@ class HealthMonitor:
             return
         non_embedder = [
             w for w in counted
-            if self._EMBEDDING_IDENTIFIER not in w["cmdline"]
+            if worker_roles.role_of_entry(w) != worker_roles.EMBEDDER
         ]
         candidate = (
             max(non_embedder, key=lambda w: w["rss_mb"])
@@ -314,8 +355,8 @@ class HealthMonitor:
         reading = reading if reading is not None else memory_pressure.reading()
         if not reading.pressed:
             return None
-        for ident in _PRESSURE_RELEASE_ORDER:
-            target = next((w for w in slm_workers if ident in w["cmdline"]), None)
+        for role in _PRESSURE_RELEASE_ORDER:
+            target = next((w for w in slm_workers if worker_roles.role_of_entry(w) == role), None)
             if target is None:
                 continue
             logger.warning("Memory pressure (%s): releasing worker PID %d (%.0f MB)",
@@ -325,8 +366,43 @@ class HealthMonitor:
                            reason=reading.reason, available_mb=reading.available_mb,
                            kernel_level=reading.kernel_level)
             stop_process(target["pid"])
+            try:  # hold the reranker's re-arm until the machine has stayed calm (no flapping)
+                from superlocalmemory.retrieval import reranker
+
+                reranker.note_pressure_release()
+            except Exception:  # noqa: BLE001 - never let bookkeeping stop a release
+                logger.debug("could not note the pressure release", exc_info=True)
             return target
         return None
+
+    def _health_line_due(self, daemon_rss_mb: float, total_rss_mb: float, workers: list[dict]) -> bool:
+        """Whether this check's health line is written (``log_policy.HealthLineGate``)."""
+        cfg = _diagnostics()
+        if cfg is None:
+            return True
+        gate = getattr(self, "_health_gate", None)
+        if gate is None or getattr(self, "_health_gate_mode", None) != cfg.log_health_line:
+            from superlocalmemory.infra import log_policy
+
+            gate = self._health_gate = log_policy.HealthLineGate(cfg)
+            self._health_gate_mode = cfg.log_health_line
+        return gate.should_emit(memory_rss_mb=daemon_rss_mb, total_rss_mb=total_rss_mb,
+                                worker_pids=[w["pid"] for w in workers])
+
+    def _housekeeping(self) -> None:
+        """About once an hour: quiet the HTTP client libraries and enforce the log-size cap."""
+        self._checks_run = getattr(self, "_checks_run", 0) + 1
+        if self._checks_run != 1 and self._checks_run % 240:
+            return
+        try:
+            from superlocalmemory.infra import log_policy
+
+            cfg = _diagnostics()
+            if cfg is not None:
+                log_policy.apply_third_party_levels(cfg)
+                log_policy.enforce_log_cap(state_path("logs"), cfg)
+        except Exception:  # noqa: BLE001 - housekeeping must never stop a health check
+            logger.debug("log housekeeping failed", exc_info=True)
 
     def _check_once(self) -> None:
         """Single health check cycle."""
@@ -337,16 +413,19 @@ class HealthMonitor:
         counted = self._budgeted(slm_workers)
         total_rss_mb = daemon_rss_mb + sum(w["rss_mb"] for w in counted)
 
-        # Structured log entry
-        log_structured(
-            level="info",
-            operation="health_check",
-            memory_rss_mb=round(daemon_rss_mb, 1),
-            total_rss_mb=round(total_rss_mb, 1),
-            worker_count=len(slm_workers),
-            workers=slm_workers,
-            budget_mb=self._budget_mb,
-        )
+        # Structured log entry: at ``standard`` only when something changed (plus a slow heartbeat)
+        if self._health_line_due(daemon_rss_mb, total_rss_mb, slm_workers):
+            log_structured(
+                level="info",
+                operation="health_check",
+                memory_rss_mb=round(daemon_rss_mb, 1),
+                total_rss_mb=round(total_rss_mb, 1),
+                worker_count=len(slm_workers),
+                workers=slm_workers,
+                budget_mb=self._budget_mb,
+                _gated=True,
+            )
+        self._housekeeping()
 
         self._enforce_budget(total_rss_mb, counted)
         self._relieve_pressure(slm_workers)

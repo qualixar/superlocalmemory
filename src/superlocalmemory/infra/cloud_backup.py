@@ -120,21 +120,43 @@ def _atomic_write_creds(store_path: Path, data: dict) -> None:
         raise
 
 
+def _keychain_usable() -> bool:
+    """False where macOS would answer with a "keychain not found" dialog (a made-up HOME) or in a test run."""
+    from superlocalmemory.trust.signing_key import keychain_usable
+
+    return keychain_usable()
+
+
+_NO_KEYCHAIN_WORDS = ("this session cannot reach your login keychain, so nothing was stored or removed there; "
+                      "run SuperLocalMemory from your normal login session and try again")
+
+
+def _keychain_refuses_writes() -> bool:
+    from superlocalmemory.trust.signing_key import keychain_refuses_writes
+
+    return keychain_refuses_writes()
+
+
 def _store_credential(key: str, value: str) -> bool:
     """Store a credential in the OS keychain (macOS/Windows/Linux).
 
     Falls back to a plaintext local file (owner read/write only, 0o600) on
     headless Linux or if the keyring backend is unavailable.
     """
+    if _keychain_refuses_writes():
+        logger.warning("%s was NOT stored: %s", key, _NO_KEYCHAIN_WORDS)
+        return False
     # Try OS keychain first (macOS Keychain, Windows Credential Locker, Linux SecretService)
     try:
-        import keyring
-        keyring.set_password(KEYRING_SERVICE, key, value)
-        return True
+        if _keychain_usable():
+            import keyring
+            keyring.set_password(KEYRING_SERVICE, key, value)
+            return True
     except (ImportError, _NoKeyringError):
         pass  # No keyring backend — use fallback
-    except Exception as exc:
-        logger.debug("Keyring store failed, using fallback: %s", exc)
+    except Exception as exc:  # there IS a keychain and it refused: do not quietly use a plain file
+        logger.warning("%s was NOT stored: the keychain refused it (%s)", key, type(exc).__name__)
+        return False
 
     # Fallback: plaintext local file, atomic write at 0o600 from creation
     try:
@@ -159,10 +181,11 @@ def _get_credential(key: str) -> str | None:
     """Retrieve a credential from the OS keychain or fallback store."""
     # Try OS keychain first
     try:
-        import keyring
-        val = keyring.get_password(KEYRING_SERVICE, key)
-        if val is not None:
-            return val
+        if _keychain_usable():
+            import keyring
+            val = keyring.get_password(KEYRING_SERVICE, key)
+            if val is not None:
+                return val
     except (ImportError, _NoKeyringError):
         pass
     except Exception:
@@ -193,9 +216,10 @@ def _delete_credential(key: str) -> bool:
     deleted = False
 
     try:
-        import keyring
-        keyring.delete_password(KEYRING_SERVICE, key)
-        deleted = True
+        if _keychain_usable():
+            import keyring
+            keyring.delete_password(KEYRING_SERVICE, key)
+            deleted = True
     except (ImportError, _NoKeyringError):
         pass
     except Exception:
@@ -221,6 +245,9 @@ def _delete_credential(key: str) -> bool:
     except Exception as exc:
         logger.warning("Failed to delete credential '%s' from fallback store: %s", key, exc)
 
+    if _keychain_refuses_writes():
+        logger.warning("%s: %s", key, _NO_KEYCHAIN_WORDS)
+        return False  # the file copy is gone; a keychain copy may remain
     return deleted
 
 
@@ -369,8 +396,9 @@ def connect_google_drive(auth_code: str, redirect_uri: str) -> dict[str, Any]:
 
         # Store refresh token in keychain
         cred_key = "gdrive_refresh_token"
-        _store_credential(cred_key, creds.refresh_token or "")
-        _store_credential("gdrive_access_token", creds.token or "")
+        if not (_store_credential(cred_key, creds.refresh_token or "")
+                and _store_credential("gdrive_access_token", creds.token or "")):
+            return {"error": f"The Google sign-in was not stored: {_NO_KEYCHAIN_WORDS}."}
 
         # Get user email for display
         from googleapiclient.discovery import build
@@ -566,7 +594,8 @@ def connect_github(pat: str, repo_name: str = "slm-backup") -> dict[str, Any]:
 
         # Store PAT in keychain
         cred_key = "github_pat"
-        _store_credential(cred_key, pat)
+        if not _store_credential(cred_key, pat):
+            return {"error": f"The GitHub token was not stored: {_NO_KEYCHAIN_WORDS}."}
 
         # Register destination
         dest_id = add_destination(

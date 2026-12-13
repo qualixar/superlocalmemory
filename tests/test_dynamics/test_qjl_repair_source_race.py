@@ -41,8 +41,11 @@ def test_canonical_writer_after_source_read_leaves_repair_retryable(
 
     def race(sql, params=()):
         nonlocal raced
-        after_read = (sql.startswith("SELECT embedding FROM atomic_facts")
-                      and params[0] == "repairable" and phase == "after_source_read")
+        # The source read: the embedding of one fact, whether it is spelled as the plain column or as the
+        # side-table-first expression the accessor builds (fact_vectors.col_expr).
+        is_source_read = (sql.startswith("SELECT") and " AS embedding FROM atomic_facts" in sql
+                          or sql.startswith("SELECT embedding FROM atomic_facts"))
+        after_read = (is_source_read and params[0] == "repairable" and phase == "after_source_read")
         before_write = (sql.startswith("UPDATE polar_embeddings SET qjl_bits")
                         and phase == "before_write")
         if before_write:

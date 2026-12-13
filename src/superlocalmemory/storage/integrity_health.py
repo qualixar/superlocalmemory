@@ -23,6 +23,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage import integrity_scan as scan
 
 
@@ -102,7 +103,7 @@ def _readiness(conn: sqlite3.Connection, plan: dict) -> dict[str, Any]:
         "projection_queue": _count(conn, "SELECT COUNT(*) FROM projection_outbox"),
         "ingestion": journal,
         "facts_without_embedding": _count(
-            conn, "SELECT COUNT(*) FROM atomic_facts WHERE embedding IS NULL"),
+            conn, f"SELECT COUNT(*) FROM atomic_facts WHERE {_fv.col_expr(conn, 'embedding')} IS NULL"),
         "unreachable_vectors": plan["unreachable_vectors"],
         "vector_parity": plan["vector_parity"],
     }

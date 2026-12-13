@@ -47,6 +47,7 @@ from typing import Iterable
 import numpy as np
 
 from superlocalmemory.retrieval.change_tracked import ChangeTrackedCache
+from superlocalmemory.storage import fact_vectors as _fv
 from superlocalmemory.storage.embedding_projection import decode_embedding_array
 
 logger = logging.getLogger(__name__)
@@ -155,8 +156,8 @@ class CanonicalVectorIndex(ChangeTrackedCache[_Partition]):
             built = vector_index_build.arrays_in_child(self._db, profile_id, self._dim)
         if built is None:  # in place: one-shot use, or the child could not run
             rows = self._db.execute(
-                "SELECT fact_id, embedding FROM atomic_facts WHERE profile_id = ?"
-                f"{self._db.visible_fact_clause()} ORDER BY fact_id",
+                f"SELECT fact_id, {_fv.col_expr(self._db, 'embedding')} AS embedding FROM atomic_facts "
+                f"WHERE profile_id = ?{self._db.visible_fact_clause()} ORDER BY fact_id",
                 (profile_id,),
             )
             built = partition_arrays(((dict(r)["fact_id"], dict(r)["embedding"]) for r in rows),
@@ -183,7 +184,7 @@ class CanonicalVectorIndex(ChangeTrackedCache[_Partition]):
             batch = fact_ids[start:start + _CHUNK]
             marks = ",".join("?" for _ in batch)
             for r in self._db.execute(
-                f"SELECT fact_id, profile_id, embedding FROM atomic_facts "
+                f"SELECT fact_id, profile_id, {_fv.col_expr(self._db, 'embedding')} AS embedding FROM atomic_facts "
                 f"WHERE fact_id IN ({marks}){visible}", tuple(batch),
             ):
                 d = dict(r)

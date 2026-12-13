@@ -196,7 +196,7 @@ slm trace "how do we roll back the API"
 | `layers` | With `depth` or `max_tokens`: what was returned and whether it was trimmed |
 | `incomplete_channels` | Channels that could not run, for example while the embedding model is still loading. The human output says "Incomplete search" |
 | `answer_check_status`, `answer_check_ran` | Whether the answer check ran, and why not when it did not |
-| `channel_status` | Per-channel state for this recall: for example `warming` while the embedding model loads, or `no_embedding` |
+| `channel_status` | Per-channel state for this recall: for example `warming` while the embedding model loads, `no_embedding`, or `idle` (the picture channel did not run because its model is asleep and the question is not about pictures: normal, not a fault) |
 | `answerability`, `answerability_reason` | `supported`, `unsupported` or `unjudged`. `abstained: false` alone never means the answer check ran; this does. `session_init` always reports `unjudged` |
 | `query_id` | Identifies this recall; pass it to `report_outcome` as `recall_query_id` |
 | `project_scope`, `tag_scope` | What the project and tag filters did |
