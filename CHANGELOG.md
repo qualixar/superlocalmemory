@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.2.37] — A large memory store stays fast and gets smaller
 
-**Upgrading changes the store.** Schema 86 is applied on first start. Vectors then move into their own table in the background, and redundant provenance rows are removed a few at a time. To return the freed space to the disk, stop SuperLocalMemory and run `slm db vacuum` once. To go back to 4.2.36, run `slm db restore-inline-vectors`, then `slm db backfill-lineage`, then `slm db prepare-downgrade`.
+**Upgrading changes the store.** Schema 86 is applied on first start. Vectors then move into their own table in the background, and redundant provenance rows are removed a few at a time. The freed space goes back to the disk by itself: once, at a daemon start when nothing else has the store open, and a little every minute after that. `slm db vacuum` does the first step by hand, with SuperLocalMemory stopped. `SLM_AUTO_VACUUM=0` switches the automatic step off. To go back to 4.2.36, run `slm db restore-inline-vectors`, then `slm db backfill-lineage`, then `slm db prepare-downgrade`.
 
 ### Changed
 
 - Vectors live in `fact_vectors`, so the memory table that every search reads is far smaller.
 - At the default `diagnostics.level` (`standard`), provenance is stored for facts and worked out on demand for graph edges, summaries, scenes and the search index.
-- Graph metrics run in a separate background process.
+- A save's write goes ahead of background writes, so it no longer queues behind maintenance.
+- A supervised background process does the graph metrics, entity communities, learning miners and the retention search. SuperLocalMemory alone still writes the store. `SLM_BACKGROUND_PROCESS=0` turns it off.
 - Recall no longer waits for a model worker to start.
 - The supersedes-chain collapse is bounded per pass and leaves very large hubs as they are.
 
@@ -21,10 +22,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `slm db size`, `slm db vacuum`, `slm db prune-lineage`, `slm db backfill-lineage`, `slm db restore-inline-vectors`.
 - `GET /api/background/status` (full detail for whoever may manage the daemon).
+- `slm doctor` and the dashboard say when the background process is in trouble.
 
 ### Fixed
 
 - Maintenance holds the write lock for much less time.
+- Mining behaviour patterns no longer keeps the store locked while it reads.
 - A worker released under memory pressure is no longer counted as a crash.
 - A keychain that cannot be reached, or that refuses a secret, no longer leaves it in a plain file.
 - A model switch no longer fails, or leaves an old vector behind, when memories are saved or erased while it runs.
