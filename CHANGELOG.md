@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Known limits
 
-- A save's durable write can still take over 300 ms at the 95th percentile while maintenance runs.
+- On a large store a save can take more than 300 ms to answer while recalls run, because it waits up to 1.2 s to make the memory searchable by meaning. The memory is on disk and searchable by its words before that.
+- A new store grows about as fast as it did on 4.2.36. The space savings are for stores that already hold data.
 
 ## [4.2.36] — Deleting a profile works on a long-used data folder, and `llm.reasoning_effort`
 

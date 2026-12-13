@@ -58,7 +58,8 @@ def probe(base: str, queries: list[str], n: int) -> dict:
     """``n`` recalls and ``n`` remembers in turn; what came back and the slowest of each."""
     recalls, remembers = [], []
     for i in range(n):
-        q = urllib.parse.quote(queries[i % len(queries)])
+        # A query never asked before: a cached answer would hide that the embedder did not come back.
+        q = urllib.parse.quote(f"{queries[i % len(queries)]} {time.time_ns()}")
         recalls.append(get(f"{base}/recall?q={q}&limit=5&profile_id=default&fast=true", timeout=60))
         remembers.append(post(f"{base}/remember", {
             "content": f"chaos probe fact {time.time_ns()}: the lighthouse keeper counts {i} ships",

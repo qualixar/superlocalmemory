@@ -197,6 +197,8 @@ def drive(port: int, minutes: float, queries: list[str], recall_streams: int = 2
 
     def look(marker: str, saved_at: float) -> None:
         seconds = find_saved(base, marker, saved_at)
+        if seconds > 5:  # when it happened, to line it up with the daemon log
+            print(f"LATE at={time.strftime('%H:%M:%S')} found_after_s={seconds}", flush=True)
         with lock:
             out["found_after_s"].append(seconds)
 
