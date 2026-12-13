@@ -103,6 +103,8 @@ _ensure_daemon() {
 # it cannot read, and a pin computed at run time is one it cannot read.
 _slm_run_uvx() {
     command -v uvx >/dev/null 2>&1 || return 1
+    # uvx picks an interpreter before it reads the package's upper bound, so a
+    # machine whose newest Python is past it cannot install unless it is named.
     # PyPI's Linux torch is the CUDA build; macOS and Windows get CPU wheels anyway.
     if [ "$(uname -s 2>/dev/null)" = "Linux" ]; then
         export UV_TORCH_BACKEND="${UV_TORCH_BACKEND:-cpu}"
@@ -111,10 +113,10 @@ _slm_run_uvx() {
     # launcher sets nothing else (guarded in tests/test_plugin).
     echo "SLM plugin: no installed slm; running superlocalmemory==4.2.37 through uvx (downloaded once, then cached)." >&2
     if [ "${_daemon_running}" -ne 1 ]; then
-        uvx --from "superlocalmemory==4.2.37" slm serve start >&2 || \
+        uvx --python ">=3.12,<3.15" --from "superlocalmemory==4.2.37" slm serve start >&2 || \
             echo "SLM plugin: daemon did not start; the MCP server will retry on first use." >&2
     fi
-    exec uvx --from "superlocalmemory==4.2.37" slm mcp
+    exec uvx --python ">=3.12,<3.15" --from "superlocalmemory==4.2.37" slm mcp
 }
 
 # Opt-in: build the plugin venv now, with the same bootstrap SessionStart runs.

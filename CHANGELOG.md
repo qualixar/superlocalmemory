@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Cursor plugin, and the Claude plugin's `uvx` fallback, no longer fail to install on a machine whose Python is 3.15: they now ask `uvx` for Python 3.12 to 3.14.
 - Maintenance holds the write lock for much less time.
 - Mining behaviour patterns no longer keeps the store locked while it reads.
 - A worker released under memory pressure is no longer counted as a crash.

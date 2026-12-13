@@ -40,10 +40,19 @@ def _server() -> dict:
     return _load(CURSOR_MCP)["mcpServers"]["superlocalmemory"]
 
 
+def _python_range() -> str:
+    return tomllib.loads((REPO / "pyproject.toml").read_text(encoding="utf-8"))["project"]["requires-python"]
+
+
 def test_the_uvx_pin_is_the_package_version() -> None:
     server = _server()
     assert server["command"] == "uvx"
-    assert server["args"] == ["--from", f"superlocalmemory=={_package_version()}", "slm", "mcp"]
+    # uvx picks an interpreter before it reads the package's upper bound, so a
+    # machine whose newest Python is past it cannot install unless the range is named.
+    assert server["args"] == [
+        "--python", _python_range(),
+        "--from", f"superlocalmemory=={_package_version()}", "slm", "mcp",
+    ]
 
 
 def test_manifest_and_marketplace_carry_the_package_version() -> None:
