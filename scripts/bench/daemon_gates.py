@@ -168,20 +168,48 @@ def post(url: str, body: dict, timeout: float = 60.0) -> tuple[int, float]:
         return 0, (time.monotonic() - started) * 1000
 
 
+#: Every this many saves, one carries a word nothing else has and is looked for until recall returns it.
+FIND_EVERY = 30
+FIND_LIMIT_S = 30.0
+
+
+def find_saved(base: str, marker: str, saved_at: float) -> float:
+    """Seconds from the save until recall returns it; ``FIND_LIMIT_S`` when it never did."""
+    url = f"{base}/recall?q={urllib.parse.quote(marker)}&limit=10&profile_id=default&fast=true"
+    while time.monotonic() - saved_at < FIND_LIMIT_S:
+        try:
+            with urllib.request.urlopen(url, timeout=10) as response:  # noqa: S310 - loopback, built above
+                if marker in response.read().decode("utf-8", "replace"):
+                    return round(time.monotonic() - saved_at, 2)
+        except OSError:
+            pass
+        time.sleep(0.25)
+    return FIND_LIMIT_S
+
+
 def drive(port: int, minutes: float, queries: list[str], recall_streams: int = 2) -> dict[str, list[dict]]:
     base = f"http://127.0.0.1:{port}"
     stop_at = time.monotonic() + minutes * 60
     started = time.monotonic()
-    out: dict[str, list[dict]] = {"remember": [], "recall": []}
+    out: dict[str, list[dict]] = {"remember": [], "recall": [], "found_after_s": []}
     lock = threading.Lock()
+    lookups: list[threading.Thread] = []
+
+    def look(marker: str, saved_at: float) -> None:
+        seconds = find_saved(base, marker, saved_at)
+        with lock:
+            out["found_after_s"].append(seconds)
 
     def remember_loop() -> None:
         i = 0
         while time.monotonic() < stop_at:
             tick = time.monotonic()
-            status, ms = post(f"{base}/remember", {
-                "content": f"daemon gate load fact {i}: the quick brown fox number {i} jumps over lazy dog {i * 7}",
-                "profile": "default"})
+            content = f"daemon gate load fact {i}: the quick brown fox number {i} jumps over lazy dog {i * 7}"
+            marker = f"zqmark{i}vx{int(started)}" if i % FIND_EVERY == 0 else ""
+            status, ms = post(f"{base}/remember", {"content": f"{content} {marker}".rstrip(), "profile": "default"})
+            if marker and 200 <= status < 300:
+                lookups.append(threading.Thread(target=look, args=(marker, tick)))
+                lookups[-1].start()
             with lock:
                 out["remember"].append({"t": round(tick - started, 1), "ms": ms, "status": status})
             i += 1
@@ -203,6 +231,8 @@ def drive(port: int, minutes: float, queries: list[str], recall_streams: int = 2
     for t in threads:
         t.start()
     for t in threads:
+        t.join()
+    for t in lookups:
         t.join()
     return out
 
@@ -265,6 +295,9 @@ def run(args: argparse.Namespace) -> int:
         report["remember_per_minute"] = per_minute(samples["remember"])
         report["recall_per_minute"] = per_minute(samples["recall"])
         report["gate_remember_p95_under_300ms"] = report["remember"]["p95"] < 300
+        found = sorted(samples["found_after_s"])
+        report["found_after_s"] = {"checked": len(found), "worst": found[-1] if found else None,
+                                   "over_5s": sum(s > 5 for s in found)}
     finally:
         try:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -276,7 +309,8 @@ def run(args: argparse.Namespace) -> int:
                 pass
         report["log_markers"] = scan_logs(log, root / "logs" / "daemon.log")
         args.out.write_text(json.dumps(report, indent=2))
-    print(json.dumps({k: report[k] for k in ("code", "remember", "recall", "log_markers") if k in report}, indent=2))
+    keys = ("code", "remember", "recall", "found_after_s", "log_markers")
+    print(json.dumps({k: report[k] for k in keys if k in report}, indent=2))
     return 0
 
 
