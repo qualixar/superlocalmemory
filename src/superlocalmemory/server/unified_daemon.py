@@ -7889,6 +7889,10 @@ def _cli_main(argv: list[str]) -> None:
         if arg.startswith("--port="):
             port = int(arg.split("=")[1])
     if "--start" in argv:
+        from superlocalmemory.server import launchd_priority
+
+        if launchd_priority.reload_if_throttled():
+            return
         start_server(port=port)
     else:
         print("Usage: python -m superlocalmemory.server.unified_daemon --start [--port=8765]")

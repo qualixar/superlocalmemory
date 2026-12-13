@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **macOS: a daemon started at login or by `launchd` read the disk about seventy times slower than one started by hand**, so recall on a large store could time out and a first start after an upgrade could run for hours. The job now says `ProcessType: Interactive`. An existing job is updated and reloaded once when the daemon starts.
 - `slm restart` and `slm serve stop` now wait up to two minutes for a daemon that accepted the stop to exit. On a large store it could take longer than the old 25 seconds, and the restart reported failure.
 - The Cursor plugin, and the Claude plugin's `uvx` fallback, no longer fail to install on a machine whose Python is 3.15: they now ask `uvx` for Python 3.12 to 3.14.
 - Maintenance holds the write lock for much less time.
