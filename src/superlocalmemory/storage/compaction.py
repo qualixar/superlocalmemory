@@ -35,6 +35,9 @@ from typing import Any
 MIN_FREE_FACTOR = 2.2
 #: Below this much reclaimable space a full rewrite is not worth offering.
 RECLAIM_FLOOR_BYTES = 64 * 1024 * 1024
+#: The automatic rewrite runs again on an already-converted store only when this much of it is free.
+AUTO_RECLAIM_FLOOR_BYTES = 256 * 1024 * 1024
+AUTO_RECLAIM_SHARE = 0.25
 HISTORY_FILE = "size_history.json"
 HISTORY_KEEP = 60
 _DAY_S = 86400.0
@@ -187,7 +190,8 @@ def _take_the_store(conn: sqlite3.Connection) -> None:
                               "run this again. Nothing was changed.") from exc
 
 
-def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None) -> VacuumResult:
+def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None = None,
+                busy_timeout_s: float = 30.0) -> VacuumResult:
     """Rewrite the file once, in incremental mode, holding the store exclusively throughout.
 
     Refuses without disk room, while anything else has the store open, or while a model switch is staging
@@ -201,7 +205,7 @@ def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None =
         raise CompactionError(
             f"not enough free disk space: {free:,} bytes free, {needed:,} needed. Nothing was changed.")
     folder = path.parent / "backups"
-    with closing(sqlite3.connect(str(path), timeout=30, isolation_level=None)) as conn:
+    with closing(sqlite3.connect(str(path), timeout=busy_timeout_s, isolation_level=None)) as conn:
         from superlocalmemory.storage import vector_parity
 
         _take_the_store(conn)
@@ -243,6 +247,47 @@ def full_vacuum(db_path: str | Path, *, progress: Callable[[str], None] | None =
     return VacuumResult(before_bytes, path.stat().st_size, round(seconds, 1), mode, len(before_ids))
 
 
+def _auto_enabled(data_root: Path) -> bool:
+    env = os.environ.get("SLM_AUTO_VACUUM")
+    if env is not None:
+        return env.strip().lower() not in {"0", "off", "false", "no"}
+    from superlocalmemory.core.config import config_flag
+
+    return config_flag("maintenance", "auto_vacuum", True, base_dir=data_root) is not False
+
+
+def _auto_due(path: Path) -> bool:
+    """Not yet able to give space back a little at a time, or mostly empty."""
+    with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=0)) as conn:
+        if _pragma(conn, "auto_vacuum") != 2:
+            return True
+        free = _pragma(conn, "freelist_count")
+        pages = _pragma(conn, "page_count")
+        size = _pragma(conn, "page_size")
+    return free * size >= AUTO_RECLAIM_FLOOR_BYTES and free >= pages * AUTO_RECLAIM_SHARE
+
+
+def auto_full_vacuum(db_path: str | Path) -> dict[str, Any]:
+    """The daemon's one-time rewrite, run at start before it opens the store (plan 4.2.37, 5.2).
+
+    Skips at once, without waiting, when any other program has the store open. Never raises: whatever goes
+    wrong, the daemon starts and ``slm doctor`` still offers ``slm db vacuum``.
+    """
+    path = Path(db_path)
+    try:
+        if not path.is_file():
+            return {"ran": False, "reason": "no store"}
+        if not _auto_enabled(path.parent):
+            return {"ran": False, "reason": "switched off"}
+        if not _auto_due(path):
+            return {"ran": False, "reason": "not needed"}
+        result = full_vacuum(path, busy_timeout_s=0)
+    except Exception as exc:  # noqa: BLE001 - tidying never stops the daemon
+        return {"ran": False, "reason": str(exc)}
+    return {"ran": True, "bytes_before": result.bytes_before, "bytes_after": result.bytes_after,
+            "seconds": result.seconds}
+
+
 def incremental_vacuum(conn: sqlite3.Connection, pages: int = 256) -> int:
     """Hand up to ``pages`` free pages back to the disk; the number actually returned (0 when none, or when the
     file is not in incremental mode)."""
@@ -259,6 +304,6 @@ def _has(conn: sqlite3.Connection, table: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
 
 
-__all__ = ["CompactionError", "HISTORY_FILE", "MIN_FREE_FACTOR", "RECLAIM_FLOOR_BYTES", "TableSize", "VacuumResult",
+__all__ = ["AUTO_RECLAIM_FLOOR_BYTES", "auto_full_vacuum", "CompactionError", "HISTORY_FILE", "MIN_FREE_FACTOR", "RECLAIM_FLOOR_BYTES", "TableSize", "VacuumResult",
            "dbstat_available", "disk_check", "full_vacuum", "growth_per_week", "incremental_vacuum",
            "needs_full_vacuum", "record_size", "rowid_map", "rowids_preserved", "size_report", "table_sizes"]

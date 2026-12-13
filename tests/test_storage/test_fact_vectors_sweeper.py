@@ -94,8 +94,10 @@ def test_the_tick_moves_a_new_save_within_a_minute_and_rearms_itself(monkeypatch
     scheduler._running = True
     monkeypatch.setattr(scheduler, "_vector_move_pass", lambda budget=None: calls.append(("moved", budget)))
     monkeypatch.setattr(scheduler, "_schedule_vector_tick", lambda: calls.append(("armed",)))
+    monkeypatch.setattr(scheduler, "_incremental_vacuum_pass", lambda: calls.append(("returned",)))
     scheduler._vector_tick()
-    assert calls == [("moved", MaintenanceScheduler._VECTOR_TICK_BUDGET_S), ("armed",)]
+    # Free pages go back every minute too: at one batch per six-hourly cycle a shrunk store took months.
+    assert calls == [("moved", MaintenanceScheduler._VECTOR_TICK_BUDGET_S), ("returned",), ("armed",)]
     assert MaintenanceScheduler._VECTOR_TICK_S <= 60
 
     scheduler._running = False

@@ -607,6 +607,7 @@ class MaintenanceScheduler:
             return
         try:
             self._vector_move_pass(self._VECTOR_TICK_BUDGET_S)
+            self._incremental_vacuum_pass()
         finally:
             if self._running:
                 self._schedule_vector_tick()

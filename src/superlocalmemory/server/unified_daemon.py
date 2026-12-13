@@ -2255,6 +2255,18 @@ async def _start_mesh_broker(config: Any) -> Any:
         return None
 
 
+def _tidy_store_at_start(memory_db: Path) -> None:
+    """Rewrite memory.db once so it can give space back, while nothing has it open yet. Never raises."""
+    from superlocalmemory.storage import compaction
+
+    report = compaction.auto_full_vacuum(memory_db)
+    if report["ran"]:
+        logger.info("memory.db rewritten at start: %s -> %s bytes in %s s",
+                    report["bytes_before"], report["bytes_after"], report["seconds"])
+    elif report["reason"] not in ("not needed", "no store", "switched off"):
+        logger.info("memory.db not rewritten at start: %s (`slm db vacuum` does it by hand)", report["reason"])
+
+
 def _start_bgworker(application: Any, engine: Any, config: Any) -> None:
     """Start the background worker (4.2.37). A failure is logged and leaves the daemon up without it."""
     application.state.bgworker = None
@@ -2489,6 +2501,7 @@ async def lifespan(application: FastAPI):
                 logger.info("one-time store repair: %s", _repair)
         except Exception as _repair_exc:  # never block start-up
             logger.error("one-time store repair skipped: %s", _repair_exc)
+        _tidy_store_at_start(Path(_memory_db))
         _applied = _result.get("applied", [])
         _failed = _result.get("failed", [])
         _backup_dir = _result.get("details", {}).get("_backup")
