@@ -178,22 +178,17 @@ def existing(args: argparse.Namespace) -> int:
     root, home = prepare(source, workdir, "existing", "a", 360)  # 360: no maintenance cycle while it is open
     stop(open_once("branch", root, home, args.port, workdir / "existing-daemon.log"))
 
-    from superlocalmemory.core import lineage_cleanup
-    from superlocalmemory.storage import fact_vectors_move
-    from superlocalmemory.storage.database import DatabaseManager
-
-    os.environ["SLM_DATA_DIR"] = str(root)
-    db = DatabaseManager(root / "memory.db")
-    started = time.monotonic()
-    with db.raw_connection() as raw:
-        fact_vectors_move.ensure_guards(raw)
-        fact_vectors_move.run(raw)
-    moved_s = round(time.monotonic() - started, 1)
-    started = time.monotonic()
-    cleaned = lineage_cleanup.cleanup(db, scope="fact")
-    cleaned_s = round(time.monotonic() - started, 1)
-    slimmed, expired = existing_store_steps(db)
-    del db
+    check = sqlite3.connect(f"file:{root / 'memory.db'}?mode=ro", uri=True)
+    rewritten_at_start = check.execute("PRAGMA auto_vacuum").fetchone()[0] == 2
+    check.close()
+    # In a process of their own: anything still open here would make `slm db vacuum` refuse, as it should.
+    offline = subprocess.run([sys.executable, __file__, "steps", "--source", str(source), "--workdir", str(root),
+                              "--out", str(workdir / "steps.json")],
+                             env={**os.environ, "SLM_DATA_DIR": str(root), "HOME": str(home)},
+                             capture_output=True, text=True, timeout=1800)
+    if offline.returncode != 0:
+        raise SystemExit(f"the offline steps failed: {offline.stderr.strip()[-600:]}")
+    done_steps = json.loads((workdir / "steps.json").read_text())
     # As a person runs it: the real command, in its own process (this one still holds connections).
     started = time.monotonic()
     done = subprocess.run([sys.executable, "-m", "superlocalmemory.cli.main", "db", "vacuum", "--yes"],
@@ -208,9 +203,8 @@ def existing(args: argparse.Namespace) -> int:
     report = {
         "bytes_before": before_bytes, "bytes_after": after_bytes,
         "saved_mb": round((before_bytes - after_bytes) / 1048576),
-        "vector_move_s": moved_s, "lineage_cleanup_s": cleaned_s, "lineage_rows_removed": cleaned.deleted,
+        **done_steps, "rewritten_at_first_start": rewritten_at_start,
         "vacuum_s": vacuum_s, "counts": {k: v[0] for k, v in after.items()},
-        "tool_events_slimmed": slimmed, "undo_rows_expired": expired,
         "different": sorted(k for k in before if before[k] != after[k]),
     }
     report["diff"] = row_diff(source / "memory.db", root / "memory.db", columns)
@@ -221,6 +215,29 @@ def existing(args: argparse.Namespace) -> int:
     args.out.write_text(json.dumps(report, indent=2))
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
+
+
+def steps(args: argparse.Namespace) -> int:
+    """What the daemon's cycle does to an upgraded store, run to completion on the copy at ``--workdir``."""
+    root = refuse_live(args.workdir)
+    from superlocalmemory.core import lineage_cleanup
+    from superlocalmemory.storage import fact_vectors_move
+    from superlocalmemory.storage.database import DatabaseManager
+
+    db = DatabaseManager(root / "memory.db")
+    started = time.monotonic()
+    with db.raw_connection() as raw:
+        fact_vectors_move.ensure_guards(raw)
+        fact_vectors_move.run(raw)
+    moved_s = round(time.monotonic() - started, 1)
+    started = time.monotonic()
+    cleaned = lineage_cleanup.cleanup(db, scope="fact")
+    cleaned_s = round(time.monotonic() - started, 1)
+    slimmed, expired = existing_store_steps(db)
+    args.out.write_text(json.dumps({
+        "vector_move_s": moved_s, "lineage_cleanup_s": cleaned_s, "lineage_rows_removed": cleaned.deleted,
+        "tool_events_slimmed": slimmed, "undo_rows_expired": expired}))
+    return 0
 
 
 def fresh(args: argparse.Namespace) -> int:
@@ -269,7 +286,7 @@ def fresh(args: argparse.Namespace) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("what", choices=["existing", "fresh"])
+    parser.add_argument("what", choices=["existing", "fresh", "steps"])
     parser.add_argument("--source", type=Path, required=True)
     parser.add_argument("--workdir", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
@@ -277,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--saves", type=int, default=1000)
     parser.add_argument("--port", type=int, default=8796)
     args = parser.parse_args(argv)
-    return existing(args) if args.what == "existing" else fresh(args)
+    return {"existing": existing, "fresh": fresh, "steps": steps}[args.what](args)
 
 
 if __name__ == "__main__":
