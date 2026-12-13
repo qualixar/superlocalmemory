@@ -698,23 +698,8 @@ def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
         return set()
 
 
-def apply_policy(
-    conn: sqlite3.Connection,
-    policy: RetentionPolicy,
-    *,
-    dry_run: bool = False,
-    limit: int | None = None,
-) -> int:
-    """Enforce one policy. Returns rows deleted, or would-be deleted.
-
-    A policy whose table or column is absent is a no-op, not an error: these
-    tables arrive with migrations and a store may predate any of them.
-
-    ``limit`` caps how many rows one call removes, so a caller that has to hand
-    the write lock back can do this in bounded pieces. Without it a single call
-    deleted 123,888 rows in 1,480 ms on a 1 GB store, holding the lock for the
-    whole of it -- and a memory being saved in that window waits behind it.
-    """
+def _rule(conn: sqlite3.Connection, policy: RetentionPolicy) -> tuple[str, tuple[Any, ...]] | None:
+    """``(WHERE, parameters)`` naming the rows ``policy`` removes on this store, or ``None`` for no rule."""
     # A kind with no rule of its own returns before any SQL is built. Without
     # UNRESOLVED in this set it fell through to the cap branch with every field
     # None and emitted "no such column: None" on two real stores -- and the test
@@ -723,9 +708,9 @@ def apply_policy(
     if policy.kind in (
         RetentionKind.EXTERNAL, RetentionKind.NONE, RetentionKind.UNRESOLVED,
     ):
-        return 0
+        return None
     if not _table_exists(conn, policy.table):
-        return 0
+        return None
     present = _columns(conn, policy.table)
     needed = [
         column
@@ -739,13 +724,13 @@ def apply_policy(
         logger.debug(
             "retention: %s has no %s; skipping", policy.table, ", ".join(missing)
         )
-        return 0
+        return None
 
     if policy.kind is RetentionKind.ORPHAN:
         local, target = policy.referent  # type: ignore[misc]
         referent_table, referent_column = target.split(".", 1)
         if not _table_exists(conn, referent_table):
-            return 0
+            return None
         where = (
             f"{local} IS NOT NULL AND {local} NOT IN "
             f"(SELECT {referent_column} FROM {referent_table})"
@@ -781,6 +766,30 @@ def apply_policy(
             f"FROM {policy.table}{over}) WHERE rn > {cap})"
             f"{age}"
         )
+    return where, params
+
+
+def apply_policy(
+    conn: sqlite3.Connection,
+    policy: RetentionPolicy,
+    *,
+    dry_run: bool = False,
+    limit: int | None = None,
+) -> int:
+    """Enforce one policy. Returns rows deleted, or would-be deleted.
+
+    A policy whose table or column is absent is a no-op, not an error: these
+    tables arrive with migrations and a store may predate any of them.
+
+    ``limit`` caps how many rows one call removes, so a caller that has to hand
+    the write lock back can do this in bounded pieces. Without it a single call
+    deleted 123,888 rows in 1,480 ms on a 1 GB store, holding the lock for the
+    whole of it -- and a memory being saved in that window waits behind it.
+    """
+    rule = _rule(conn, policy)
+    if rule is None:
+        return 0
+    where, params = rule
 
     if dry_run:
         row = conn.execute(
@@ -799,6 +808,48 @@ def apply_policy(
         return int(cursor.rowcount or 0)
     cursor = conn.execute(f"DELETE FROM {policy.table} WHERE {where}", params)
     return int(cursor.rowcount or 0)
+
+
+def select_expired(conn: sqlite3.Connection, policy: RetentionPolicy, limit: int) -> dict[str, Any] | None:
+    """Up to ``limit`` rows ``policy`` would remove, found on a connection that need not be writable.
+
+    ``None`` when there is nothing to remove. ``newest`` is the latest timestamp among them, which
+    :func:`delete_selected` uses to leave alone a row id that has since been given to a newer row.
+    """
+    rule = _rule(conn, policy)
+    if rule is None:
+        return None
+    where, params = rule
+    stamp = policy.timestamp_column
+    column = f", {stamp}" if stamp else ""
+    rows = conn.execute(f"SELECT rowid{column} FROM {policy.table} WHERE {where} LIMIT ?",
+                        (*params, int(limit))).fetchall()
+    if not rows:
+        return None
+    stamps = [row[1] for row in rows if stamp and row[1] is not None]
+    return {"rowids": [int(row[0]) for row in rows], "newest": max(stamps) if stamps else None}
+
+
+def delete_selected(conn: sqlite3.Connection, policy: RetentionPolicy, found: dict[str, Any]) -> int:
+    """Remove the rows :func:`select_expired` found, if they still qualify. The caller holds the writer lock."""
+    rowids = [int(r) for r in found.get("rowids", ())]
+    if not rowids:
+        return 0
+    guard, params = "", ()
+    if policy.kind in (RetentionKind.TTL, RetentionKind.ORPHAN):
+        rule = _rule(conn, policy)  # cheap to ask again, row by row
+        if rule is None:
+            return 0
+        guard, params = f" AND ({rule[0]})", rule[1]
+    elif found.get("newest") is not None:
+        guard, params = f" AND {policy.timestamp_column} <= ?", (found["newest"],)
+    removed = 0
+    for start in range(0, len(rowids), 500):
+        piece = rowids[start:start + 500]
+        marks = ",".join("?" * len(piece))
+        cursor = conn.execute(f"DELETE FROM {policy.table} WHERE rowid IN ({marks}){guard}", (*piece, *params))
+        removed += int(cursor.rowcount or 0)
+    return removed
 
 
 def _partition_columns(
@@ -874,6 +925,7 @@ def run_retention_bounded(
     batch_size: int = BOUNDED_BATCH,
     yield_seconds: float = BOUNDED_YIELD_S,
     max_batches_per_table: int = 500,
+    open_reader: Any = None,
 ) -> dict[str, int]:
     """The same sweep, in pieces, releasing the write lock between each.
 
@@ -882,6 +934,9 @@ def run_retention_bounded(
     point: entering it is what takes the process write lock, so a caller that
     enters it once for the whole sweep holds the lock for the whole sweep,
     however carefully the sweep batches inside.
+
+    With ``open_reader`` (a read-only connection factory) the rows are found before the lock is taken and
+    the lock is held only to remove them.
 
     ``max_batches_per_table`` is a stop, not a target. A policy that keeps
     reporting deletions forever is a bug in that policy, and this pass declining
@@ -892,12 +947,21 @@ def run_retention_bounded(
         table_total = 0
         try:
             for _ in range(max_batches_per_table):
-                with open_connection() as conn:
-                    count = apply_policy(conn, policy, limit=batch_size)
+                if open_reader is None:
+                    with open_connection() as conn:
+                        count = found = apply_policy(conn, policy, limit=batch_size)
+                else:
+                    with open_reader() as reader:
+                        selected = select_expired(reader, policy, batch_size)
+                    if selected is None:
+                        break
+                    with open_connection() as conn:
+                        count = delete_selected(conn, policy, selected)
+                    found = len(selected["rowids"])
                 if count <= 0:
                     break
                 table_total += count
-                if count < batch_size:
+                if found < batch_size:
                     break
                 time.sleep(yield_seconds)
             else:

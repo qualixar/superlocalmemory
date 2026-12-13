@@ -966,10 +966,9 @@ class MaintenanceScheduler:
         # 123,888 rows on a 1 GB store, which is most of the budget a save is
         # allowed, spent waiting.
         try:
-            from superlocalmemory.storage.retention_policy import (
-                run_retention_bounded,
-            )
-            removed = run_retention_bounded(self._db.raw_connection)
+            from superlocalmemory.core.bgworker.jobs import retention
+
+            removed = retention.sweep(self._db)
             if removed:
                 logger.info(
                     "Retention: %s",

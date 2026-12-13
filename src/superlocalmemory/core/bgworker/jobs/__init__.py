@@ -6,4 +6,5 @@ from superlocalmemory.core.bgworker.jobs import (  # noqa: F401  (registers the 
     communities,
     graph_metrics,
     mining,
+    retention,
 )
