@@ -304,6 +304,9 @@ def _has(conn: sqlite3.Connection, table: str) -> bool:
     return bool(conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (table,)).fetchone())
 
 
-__all__ = ["AUTO_RECLAIM_FLOOR_BYTES", "auto_full_vacuum", "CompactionError", "HISTORY_FILE", "MIN_FREE_FACTOR", "RECLAIM_FLOOR_BYTES", "TableSize", "VacuumResult",
-           "dbstat_available", "disk_check", "full_vacuum", "growth_per_week", "incremental_vacuum",
-           "needs_full_vacuum", "record_size", "rowid_map", "rowids_preserved", "size_report", "table_sizes"]
+__all__ = [
+    "AUTO_RECLAIM_FLOOR_BYTES", "CompactionError", "HISTORY_FILE", "MIN_FREE_FACTOR", "RECLAIM_FLOOR_BYTES",
+    "TableSize", "VacuumResult", "auto_full_vacuum", "dbstat_available", "disk_check", "full_vacuum",
+    "growth_per_week", "incremental_vacuum", "needs_full_vacuum", "record_size", "rowid_map",
+    "rowids_preserved", "size_report", "table_sizes",
+]

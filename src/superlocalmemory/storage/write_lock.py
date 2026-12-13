@@ -36,10 +36,10 @@ A save goes first
 -----------------
 ``remember``'s durable write must not queue behind background writers
 (maintenance, enrichment, consolidation each re-take the lock in loops).
-A thread marked foreground (the canonical writer) takes the next release;
-while it is waiting every other writer stands aside, for at most
-``BACKGROUND_PATIENCE_S`` so background work is delayed, never shut out.
-A thread that already holds the lock is never made to stand aside.
+A thread marked foreground (the canonical writer) gets the next release,
+ahead of every background writer already waiting. One that has waited
+``BACKGROUND_PATIENCE_S`` is served next, so background work is delayed,
+never shut out. A thread that already holds the lock never waits.
 
 Usage
 -----
@@ -55,14 +55,13 @@ from __future__ import annotations
 
 import threading
 import time
+from collections import deque
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
-#: How long a background writer stands aside before it queues like anyone else.
+#: A background writer that has waited this long is served next, ahead of any foreground writer.
 BACKGROUND_PATIENCE_S = 5.0
-#: How often a background writer looks again while it stands aside.
-_LOOK_AGAIN_S = 0.002
 
 _role = threading.local()
 
@@ -87,49 +86,85 @@ def foreground() -> Iterator[None]:
         _role.foreground = before
 
 
-class WriteLock:
-    """A re-entrant lock in which foreground writers go first."""
+class _Waiter:
+    """One thread waiting its turn. ``signal`` is released by whoever hands the lock to it."""
+
+    __slots__ = ("ident", "signal", "since", "granted")
 
     def __init__(self) -> None:
-        self._lock = threading.RLock()
+        self.ident = threading.get_ident()
+        self.signal = threading.Lock()
+        self.signal.acquire()
+        self.since = time.monotonic()
+        self.granted = False
+
+
+class WriteLock:
+    """A re-entrant lock that is handed on in arrival order, foreground writers first.
+
+    ``release`` gives the lock straight to the next waiter, so a thread that releases and takes it again in a
+    loop goes to the back of the queue. ``threading.RLock`` does not promise that: on Python 3.12 and 3.13 a
+    looping writer kept a waiting one out for seconds. So the lock is free only when nobody is waiting.
+    """
+
+    def __init__(self) -> None:
         self._guard = threading.Lock()
-        self._foreground_waiting = 0
+        self._owner: int | None = None
+        self._depth = 0
+        self._first: deque[_Waiter] = deque()
+        self._others: deque[_Waiter] = deque()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
-        if self._lock._is_owned():  # re-entry never waits for anyone
-            return self._lock.acquire()
-        if is_foreground():
-            return self._acquire_first(blocking, timeout)
-        return self._acquire_after_foreground(blocking, timeout)
-
-    def _acquire_first(self, blocking: bool, timeout: float) -> bool:
-        if self._lock.acquire(blocking=False):
-            return True
-        if not blocking:
-            return False
+        me = threading.get_ident()
         with self._guard:
-            self._foreground_waiting += 1
-        try:
-            return self._lock.acquire(timeout=timeout)
-        finally:
-            with self._guard:
-                self._foreground_waiting -= 1
-
-    def _acquire_after_foreground(self, blocking: bool, timeout: float) -> bool:
-        started = time.monotonic()
-        give_up = None if timeout is None or timeout < 0 else started + timeout
-        while True:
-            if not self._foreground_waiting and self._lock.acquire(blocking=False):
+            if self._owner == me:  # re-entry never waits for anyone
+                self._depth += 1
                 return True
-            now = time.monotonic()
-            if not blocking or (give_up is not None and now >= give_up):
+            if self._owner is None:
+                self._owner, self._depth = me, 1
+                return True
+            if not blocking:
                 return False
-            if now - started >= BACKGROUND_PATIENCE_S:  # waited long enough: queue like anyone else
-                return self._lock.acquire(timeout=-1 if give_up is None else give_up - now)
-            time.sleep(_LOOK_AGAIN_S)
+            waiter = _Waiter()
+            queue = self._first if is_foreground() else self._others
+            queue.append(waiter)
+        try:
+            if waiter.signal.acquire(timeout=-1 if timeout is None or timeout < 0 else timeout):
+                return True
+        except BaseException:
+            with self._guard:
+                if waiter.granted:
+                    self._hand_over()
+                else:
+                    queue.remove(waiter)
+            raise
+        with self._guard:
+            if waiter.granted:  # handed over just as it gave up
+                return True
+            queue.remove(waiter)
+            return False
 
     def release(self) -> None:
-        self._lock.release()
+        with self._guard:
+            if self._owner != threading.get_ident():
+                raise RuntimeError("cannot release a write lock this thread does not hold")
+            self._depth -= 1
+            if not self._depth:
+                self._hand_over()
+
+    def _hand_over(self) -> None:
+        """Give the lock to the next waiter, or free it. The caller holds ``_guard``."""
+        queue = self._first
+        overdue = self._others and time.monotonic() - self._others[0].since >= BACKGROUND_PATIENCE_S
+        if self._others and (not queue or overdue):
+            queue = self._others
+        if not queue:
+            self._owner, self._depth = None, 0
+            return
+        waiter = queue.popleft()
+        waiter.granted = True
+        self._owner, self._depth = waiter.ident, 1
+        waiter.signal.release()
 
     __enter__ = acquire
 
@@ -137,7 +172,7 @@ class WriteLock:
         self.release()
 
     def _is_owned(self) -> bool:
-        return self._lock._is_owned()
+        return self._owner == threading.get_ident()
 
 
 # Registry: resolved absolute path string → lock.

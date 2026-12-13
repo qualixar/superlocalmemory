@@ -185,9 +185,8 @@ class ConsolidationEngine:
 
                 # Step 8 (v3.4.7): Mine behavioral assertions from tool events.
                 try:
-                    from superlocalmemory.learning.assertion_miner import AssertionMiner
-                    miner = AssertionMiner(self._db.db_path)
-                    results["assertions"] = miner.mine(profile_id)
+                    from superlocalmemory.core.bgworker.jobs import mining
+                    results["assertions"] = mining.mine_assertions(self._db, profile_id)
                 except Exception as exc:
                     logger.debug("Assertion mining (non-fatal): %s", exc)
                     results["assertions"] = {"error": str(exc)}
@@ -234,9 +233,8 @@ class ConsolidationEngine:
                 # Step 10 (v3.4.10): Mine skill performance from tool events.
                 # Creates per-skill assertions and skill correlation patterns.
                 try:
-                    from superlocalmemory.learning.skill_performance_miner import SkillPerformanceMiner
-                    spm = SkillPerformanceMiner(self._db.db_path)
-                    results["skill_performance"] = spm.mine(profile_id)
+                    from superlocalmemory.core.bgworker.jobs import mining
+                    results["skill_performance"] = mining.mine_skills(self._db, profile_id)
                 except Exception as exc:
                     logger.debug("Skill performance mining (non-fatal): %s", exc)
                     results["skill_performance"] = {"error": str(exc)}

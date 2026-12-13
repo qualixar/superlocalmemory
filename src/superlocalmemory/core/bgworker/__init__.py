@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import logging
 import threading
+from collections.abc import Callable
 from concurrent.futures import Future
 from pathlib import Path
 from typing import Any
@@ -105,3 +106,25 @@ def try_submit(family: str, args: dict[str, Any], **kw: Any) -> Future | None:
         return host.submit(family, args, **kw)
     except BackgroundUnavailable:
         return None
+
+
+def run_or_here(family: str, args: dict[str, Any], *, key: str, here: Callable[[], Any], wait_s: float,
+                still_running: Any = None) -> Any:
+    """``family`` in the worker process when it can take it, else ``here()`` on this thread.
+
+    A worker that fails the job falls back to ``here``. One that is still working after ``wait_s`` does not:
+    a second computation beside it would only double the load, so ``still_running`` is returned and the
+    result is applied when the worker finishes.
+    """
+    future = try_submit(family, args, key=key)
+    if future is not None:
+        try:
+            result = future.result(timeout=wait_s)
+            if result is not None:
+                return result
+        except TimeoutError:
+            logger.warning("%s did not finish in %.0f s; it will be applied when done", family, wait_s)
+            return still_running
+        except Exception as exc:  # noqa: BLE001 - the same computation runs here
+            logger.info("background worker could not run %s (%s); running it here", family, exc)
+    return here()

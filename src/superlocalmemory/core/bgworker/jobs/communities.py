@@ -9,13 +9,11 @@ that ran inside the daemon before, so the communities are identical wherever it 
 
 from __future__ import annotations
 
-import logging
 import sqlite3
 from typing import Any
 
+from superlocalmemory.core import bgworker
 from superlocalmemory.core.bgworker import registry
-
-logger = logging.getLogger(__name__)
 
 NAME = "communities"
 _WAIT_SECONDS = 900.0
@@ -66,27 +64,20 @@ def apply(db: Any, payload: dict[str, Any], lanes: Any) -> dict[str, int]:
 
 def run(db: Any, profile_id: str) -> dict[str, int]:
     """Rebuild one profile's communities: in the worker when it can, else here as before."""
-    from superlocalmemory.core import bgworker
     from superlocalmemory.core.entity_community import EntityCommunityBuilder
     from superlocalmemory.storage import write_generation
 
     path = getattr(db, "db_path", None)
-    future = None
-    if path is not None:
-        key = f"{NAME}:{profile_id}:{write_generation.current()}"
-        future = bgworker.try_submit(NAME, {"db_path": str(path), "profile_id": profile_id}, key=key)
-    if future is not None:
-        try:
-            report = future.result(timeout=_WAIT_SECONDS)
-            if isinstance(report, dict):
-                return report
-        except TimeoutError:  # still running there: a second computation beside it would only double the load
-            logger.warning("community detection did not finish in %.0f s; it will be applied when done",
-                           _WAIT_SECONDS)
-            return {"entity_count": 0, "community_count": 0}
-        except Exception as exc:  # noqa: BLE001 - the same computation runs here
-            logger.info("background worker could not compute communities (%s); computing here", exc)
-    return EntityCommunityBuilder(db).compute_and_store(profile_id)
+
+    def here() -> dict[str, int]:
+        return EntityCommunityBuilder(db).compute_and_store(profile_id)
+
+    if path is None:
+        return here()
+    return bgworker.run_or_here(
+        NAME, {"db_path": str(path), "profile_id": profile_id},
+        key=f"{NAME}:{profile_id}:{write_generation.current()}", here=here, wait_s=_WAIT_SECONDS,
+        still_running={"entity_count": 0, "community_count": 0})
 
 
 FAMILY = registry.register(registry.JobFamily(

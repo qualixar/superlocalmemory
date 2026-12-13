@@ -19,11 +19,19 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from collections import Counter, defaultdict
 from math import log
+from pathlib import Path
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+
+def _has_store_file(db: Any) -> bool:
+    """Whether another process can open this store: a real file, not ``:memory:`` or a stand-in."""
+    path = getattr(db, "db_path", None)
+    return isinstance(path, (str, os.PathLike)) and Path(path).is_file()
 
 
 class GraphAnalyzer:
@@ -60,8 +68,7 @@ class GraphAnalyzer:
 
         # In another process whenever there is a file to read it from: this runs inside the daemon,
         # beside remember and recall (plan 4.2.37, WP-5).
-        report = compute_graph_metrics(self._db, profile_id,
-                                       isolate=getattr(self._db, "db_path", None) is not None)
+        report = compute_graph_metrics(self._db, profile_id, isolate=_has_store_file(self._db))
         if not report.ok:
             logger.warning("Graph metrics: %s", report.summary())
             return {

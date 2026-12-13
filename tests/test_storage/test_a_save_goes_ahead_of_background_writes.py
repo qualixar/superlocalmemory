@@ -159,6 +159,54 @@ def test_background_work_is_delayed_but_never_shut_out(tmp_path: Path, monkeypat
             thread.join(2)
 
 
+@pytest.mark.parametrize("who", ["background", "save"])
+def test_a_writer_that_loops_cannot_keep_a_waiting_one_out(tmp_path: Path, who: str) -> None:
+    """Release and take again at once, as enrichment does per edge. A waiter must be next, not last."""
+    lock = write_lock.get_write_lock(tmp_path / "memory.db")
+    stop = threading.Event()
+
+    def looper() -> None:
+        while not stop.is_set():
+            with lock:
+                time.sleep(0.01)
+
+    thread = threading.Thread(target=looper, daemon=True)
+    thread.start()
+    time.sleep(0.05)
+    worst = 0.0
+    try:
+        for _ in range(20):
+            asked = time.monotonic()
+            if who == "save":
+                with write_lock.foreground(), lock:
+                    pass
+            else:
+                with lock:
+                    pass
+            worst = max(worst, time.monotonic() - asked)
+            time.sleep(0.005)
+    finally:
+        stop.set()
+        thread.join(2)
+
+    assert worst < 0.2
+
+
+def test_giving_up_leaves_the_lock_usable(tmp_path: Path) -> None:
+    lock = write_lock.get_write_lock(tmp_path / "memory.db")
+    release = threading.Event()
+    holder = _hold(lock, 0.2)
+    time.sleep(0.05)
+
+    assert lock.acquire(timeout=0.01) is False
+    assert lock.acquire(timeout=5) is True
+    lock.release()
+    holder.join(2)
+    release.set()
+    with pytest.raises(RuntimeError):
+        lock.release()
+
+
 def test_it_still_answers_who_owns_it(tmp_path: Path) -> None:
     lock = write_lock.get_write_lock(tmp_path / "memory.db")
     assert lock._is_owned() is False

@@ -7,6 +7,7 @@ interpreter after every 50 saves, beside ``remember`` and ``recall``.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -14,11 +15,11 @@ from superlocalmemory.core import graph_metrics
 from superlocalmemory.core.graph_analyzer import GraphAnalyzer
 
 
-@pytest.mark.parametrize("db, isolate", [
-    (SimpleNamespace(db_path="/somewhere/memory.db"), True),
-    (SimpleNamespace(), False),  # a stand-in with no file to hand to another process
-])
-def test_the_graph_step_uses_the_separate_process_when_it_can(monkeypatch, db, isolate) -> None:
+@pytest.mark.parametrize("kind, isolate", [("file", True), ("none", False), ("memory", False), ("mock", False)])
+def test_the_graph_step_uses_the_separate_process_when_it_can(monkeypatch, tmp_path, kind, isolate) -> None:
+    (tmp_path / "memory.db").write_bytes(b"")
+    db = {"file": SimpleNamespace(db_path=tmp_path / "memory.db"), "none": SimpleNamespace(),
+          "memory": SimpleNamespace(db_path=":memory:"), "mock": MagicMock()}[kind]
     seen: dict = {}
 
     def fake(_db, profile_id, **kwargs):
