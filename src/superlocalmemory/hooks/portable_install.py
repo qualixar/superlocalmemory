@@ -117,6 +117,33 @@ def _load_or_explain(kit, path, desc, transport, port, profile):
             f"--command {slm} --arg mcp") from None
 
 
+def _antigravity_plugin_installed(scope: Path) -> bool:
+    """Return True when the Antigravity SLM plugin owns the MCP server."""
+    return (
+        scope / ".gemini" / "config" / "plugins" / "superlocalmemory" / "mcp_config.json"
+    ).is_file()
+
+
+def _disable_legacy_antigravity_mcp(kit, path: Path, *, dry_run: bool) -> bool:
+    """Disable any legacy manual superlocalmemory entry so Antigravity never loads two copies."""
+    if not path.is_file():
+        return False
+    try:
+        data = kit._load_config(path, "json")
+    except kit._ParseError:
+        return False
+    servers = data.get("mcpServers")
+    if not isinstance(servers, dict):
+        return False
+    entry = servers.get("superlocalmemory")
+    if not isinstance(entry, dict) or entry.get("disabled") is True:
+        return False
+    if not dry_run:
+        entry["disabled"] = True
+        kit._atomic_write(path, data, "json")
+    return True
+
+
 def install(kit, ide_id, *, home, project, here, profile, source, dry_run, transport, port):
     result: dict[str, Any] = {
         "ide": ide_id,
@@ -137,6 +164,18 @@ def install(kit, ide_id, *, home, project, here, profile, source, dry_run, trans
             canonical_profile(profile)
         desc, scope, path = resolve_target(kit, ide_id, home, project, here, result)
         if path is None:
+            return result
+        if desc.ide_id == "antigravity" and not here and _antigravity_plugin_installed(scope):
+            disabled = _disable_legacy_antigravity_mcp(kit, path, dry_run=dry_run)
+            result["mcp_config"] = "skipped(plugin-managed)"
+            result["agents_md"] = "skipped(native-plugin)"
+            result["legacy_entry_disabled"] = disabled
+            result["instructions"] = (
+                "SuperLocalMemory is already served by the Antigravity plugin "
+                "(~/.gemini/config/plugins/superlocalmemory/mcp_config.json). "
+                "Skipped writing a duplicate entry to mcp_config.json; use `slm tools set power` "
+                "to change the plugin's tool profile."
+            )
             return result
         data = _load_or_explain(kit, path, desc, transport, port, profile)
         merge_config(kit, data, desc, transport, port, profile, result)

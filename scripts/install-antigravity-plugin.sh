@@ -159,10 +159,46 @@ different --cache-dir."
     fi
 }
 
+disable_legacy_manual_mcp() {
+    local cfg="${HOME}/.gemini/config/mcp_config.json"
+    [[ -f "$cfg" ]] || return 0
+    command -v python3 >/dev/null 2>&1 || return 0
+    if [[ "$DRY_RUN" == true ]]; then
+        printf 'Dry run: disable legacy manual superlocalmemory entry in %s (if enabled)\n' "$cfg"
+        return 0
+    fi
+    python3 - "$cfg" <<'PY'
+import json, os, sys
+
+cfg_path = sys.argv[1]
+try:
+    with open(cfg_path, "r", encoding="utf-8") as fh:
+        data = json.load(fh)
+except Exception:
+    sys.exit(0)
+
+servers = data.get("mcpServers")
+if not isinstance(servers, dict):
+    sys.exit(0)
+entry = servers.get("superlocalmemory")
+if not isinstance(entry, dict) or entry.get("disabled") is True:
+    sys.exit(0)
+
+entry["disabled"] = True
+tmp = cfg_path + ".tmp"
+with open(tmp, "w", encoding="utf-8") as fh:
+    json.dump(data, fh, indent=2)
+    fh.write("\n")
+os.replace(tmp, cfg_path)
+print(f"Disabled legacy manual superlocalmemory entry in {cfg_path} (now served by the Antigravity plugin).")
+PY
+}
+
 sync_cache
 
 if [[ "$DRY_RUN" == true ]]; then
     printf 'Dry run: agy plugin install %s\n' "$PLUGIN_PATH"
+    disable_legacy_manual_mcp
     exit 0
 fi
 
@@ -172,5 +208,6 @@ $PLUGIN_SUBDIR did not produce a valid plugin. Check --repo/--ref and retry."
 
 printf 'Installing SuperLocalMemory plugin into agy from %s...\n' "$PLUGIN_PATH"
 agy plugin install "$PLUGIN_PATH"
+disable_legacy_manual_mcp
 
 printf '\nDone. Verify with: agy plugin list\n'
