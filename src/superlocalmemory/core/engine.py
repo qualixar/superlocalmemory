@@ -349,6 +349,12 @@ class MemoryEngine:
         from superlocalmemory.learning.adaptive import AdaptiveLearner
         self._adaptive_learner = AdaptiveLearner(self._db)
 
+        # Issue #361: the vector decoder learns the store's width here, for LIGHT
+        # and FULL engines alike, before anything reads a vector. A FULL engine's
+        # bind_live_space later sets it again from the space it serves.
+        from superlocalmemory.core.embedding_live import bind_expected_dimension_from_store
+        bind_expected_dimension_from_store(self._db)
+
         # 4.1.19 (L1-15): repair a 4.1.18 downgrade window's fact_type drift on
         # confirmed kinds. 4.1.22: on its own thread, never on the
         # start-up path - finding those rows reads the whole store (22 s on

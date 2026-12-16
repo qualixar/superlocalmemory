@@ -37,6 +37,7 @@ __all__ = [
     "EMBEDDING_BYTES",
     "expected_bytes",
     "set_expected_dimension",
+    "expected_dimension_is_bound",
     "encode_embedding",
     "decode_embedding",
     "encode_float_vector",
@@ -54,14 +55,39 @@ EMBEDDING_BYTES: int = EMBEDDING_DIM * 4  # float32 = 4 bytes
 # (core/embedding_live.py); a mismatch is still reported, once per length.
 _expected_dim: int = EMBEDDING_DIM
 _reported_lengths: set[int] = set()
+# Issue #361: until something has told this process the store's width, 768 is
+# only a guess. A process that decoded a vector before binding (a LIGHT engine,
+# the MCP server, a background worker, or a daemon still starting) took every
+# 1024-wide vector of a correct 1024-wide store for a truncated write and said
+# so in the error log. While the width is unbound a length mismatch is logged at
+# DEBUG; once bound, the real truncated-write check applies as before.
+_width_bound: bool = False
 
 
 def set_expected_dimension(dimension: int) -> None:
     """The live space's width (called when an engine binds to its store)."""
-    global _expected_dim
-    if int(dimension) > 0 and int(dimension) != _expected_dim:
-        _expected_dim = int(dimension)
+    global _expected_dim, _width_bound
+    dimension = int(dimension)
+    if dimension <= 0:
+        return
+    if dimension != _expected_dim or not _width_bound:
+        # Lengths seen while unbound were only logged at DEBUG: report them again.
         _reported_lengths.clear()
+    _expected_dim = dimension
+    _width_bound = True
+
+
+def expected_dimension_is_bound() -> bool:
+    """True once this process knows the store's width (see ``set_expected_dimension``)."""
+    return _width_bound
+
+
+def _unbind_expected_dimension() -> None:
+    """Back to the unbound 768 default (tests only)."""
+    global _expected_dim, _width_bound
+    _expected_dim = EMBEDDING_DIM
+    _width_bound = False
+    _reported_lengths.clear()
 
 
 def expected_bytes() -> int:
@@ -127,6 +153,13 @@ def decode_embedding(
             )
         if len(raw) != expected_bytes() and len(raw) not in _reported_lengths:
             _reported_lengths.add(len(raw))
+            if not _width_bound:
+                logger.debug(
+                    "embedding for fact %s is %d floats; this process has not bound "
+                    "the store's vector width yet, so its length is not checked",
+                    fact_id, len(raw) // 4,
+                )
+                return np.frombuffer(raw, dtype=np.float32).tolist()
             # A torn write that happens to land on a 4-byte boundary is
             # indistinguishable from a short vector by length alone, and it was
             # accepted silently at debug level: 767 of 768 values still looks
