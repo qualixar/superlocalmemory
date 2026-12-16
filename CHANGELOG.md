@@ -5,6 +5,12 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The daemon no longer reports valid vectors wider than 768 dimensions as truncated while it waits to learn the store's embedding width (#361).
+
 ## [4.2.39] — Fewer doubled skills in Codex, Antigravity reminders that arrive
 
 ### Fixed

@@ -9,7 +9,9 @@ These tests exercise:
 """
 from __future__ import annotations
 
+import importlib.util
 import json
+import logging
 import sqlite3
 from pathlib import Path
 
@@ -154,6 +156,32 @@ class TestDualFormat:
 # ---------------------------------------------------------------------------
 
 class TestCorruptData:
+    @pytest.mark.parametrize("first_width", [768, 1024])
+    def test_prebind_dimension(self, caplog, first_width):
+        """A wider vector is only a mismatch once the store confirms its width."""
+        # Load fresh startup state without changing the codec used by other tests.
+        spec = importlib.util.find_spec("superlocalmemory.storage.embedding_codec")
+        codec = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(codec)
+        caplog.set_level(logging.WARNING, logger=codec.logger.name)
+
+        blob = bytes(4096)
+        assert len(codec.decode_embedding(blob)) == 1024
+        assert not caplog.records
+        with pytest.raises(ValueError, match="bad-width"):
+            codec.decode_embedding(blob[:-1], fact_id="bad-width")
+
+        codec.set_expected_dimension(first_width)
+        if first_width == 1024:
+            assert len(codec.decode_embedding(blob)) == 1024
+            assert not caplog.records
+            codec.set_expected_dimension(768)
+
+        for _ in range(2):
+            assert len(codec.decode_embedding(blob)) == 1024
+        assert len(caplog.records) == 1
+        assert "truncated write" in caplog.messages[0]
+
     def test_wrong_byte_length_raises(self):
         # 17 bytes is not a multiple of 4 — must raise
         bad_blob = b"\x00" * 17

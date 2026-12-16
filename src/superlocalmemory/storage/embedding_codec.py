@@ -53,15 +53,20 @@ EMBEDDING_BYTES: int = EMBEDDING_DIM * 4  # float32 = 4 bytes
 # median at 21 s right after a switch. The engine sets it from the live space
 # (core/embedding_live.py); a mismatch is still reported, once per length.
 _expected_dim: int = EMBEDDING_DIM
+_dimension_bound = False
 _reported_lengths: set[int] = set()
 
 
 def set_expected_dimension(dimension: int) -> None:
     """The live space's width (called when an engine binds to its store)."""
-    global _expected_dim
-    if int(dimension) > 0 and int(dimension) != _expected_dim:
-        _expected_dim = int(dimension)
+    global _expected_dim, _dimension_bound
+    dimension = int(dimension)
+    if dimension <= 0:
+        return
+    if dimension != _expected_dim:
+        _expected_dim = dimension
         _reported_lengths.clear()
+    _dimension_bound = True
 
 
 def expected_bytes() -> int:
@@ -125,7 +130,13 @@ def decode_embedding(
                 f"Corrupt embedding buffer for fact {fact_id!r}: "
                 f"{len(raw)} bytes is not a multiple of 4 (float32)"
             )
-        if len(raw) != expected_bytes() and len(raw) not in _reported_lengths:
+        # Before binding, a wider buffer may simply belong to a larger model.
+        expected = expected_bytes()
+        if (
+            len(raw) != expected
+            and (_dimension_bound or len(raw) < expected)
+            and len(raw) not in _reported_lengths
+        ):
             _reported_lengths.add(len(raw))
             # A torn write that happens to land on a 4-byte boundary is
             # indistinguishable from a short vector by length alone, and it was
@@ -138,7 +149,7 @@ def decode_embedding(
                 "%d (%d floats) — expected only for a test vector; on a real "
                 "store this is a truncated write (further vectors of this size "
                 "are not reported)",
-                fact_id, len(raw), len(raw) // 4, expected_bytes(), _expected_dim,
+                fact_id, len(raw), len(raw) // 4, expected, _expected_dim,
             )
         return np.frombuffer(raw, dtype=np.float32).tolist()
 
