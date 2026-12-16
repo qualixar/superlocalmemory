@@ -34,9 +34,7 @@ logger = logging.getLogger(__name__)
 
 FILE_NAME = "answer_check_calibration.json"
 SCHEMA = "superlocalmemory.answer-check-calibration/v1"
-#: "jev-custom" is an own endpoint (#360): it has no built-in threshold, so a
-#: measurement here is the only way it ever makes a recall abstain.
-BACKENDS = frozenset({"laya", "jev", "jev-listwise", "jev-custom"})
+BACKENDS = frozenset({"laya", "jev", "jev-listwise"})
 #: Fewer than this of either kind and a threshold is a guess, not a measurement.
 MIN_ANSWERED = 20
 MIN_UNANSWERED = 10

@@ -61,9 +61,7 @@ router = APIRouter(prefix="/api/v3/answer-check", tags=["answer-check"])
 
 #: The dashboard's three choices. "auto" is the starting state, not a choice.
 _MODE_PATTERN = "^(laya|jev|off)$"
-#: The dashboard sets up Jev only. An own endpoint (#360) is set up with
-#: ``slm answer-check endpoint``, so the form can never save one half-made.
-_PROVIDER_PATTERN = "^(" + "|".join(judge_keys.JEV_PROVIDERS) + ")$"
+_PROVIDER_PATTERN = "^(" + "|".join(judge_keys.PROVIDERS) + ")$"
 _APPLIABLE_MODES = (judge_selection.MODE_LAYA, judge_selection.MODE_AUTO)
 
 #: Each Jev connection test is one billed request — never more than one per

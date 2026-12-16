@@ -43,10 +43,6 @@ On the project's benchmark of long conversations (LoCoMo, 1,531 questions), the 
 
 The reorder switches itself off, and stays off until you tick it again, when you switch to On this Mac or Off, remove the key, untick the Jev notice or change provider.
 
-## Your own endpoint instead of Jev (optional)
-
-Jev stays the default online option. If you run your own service that speaks Jev's System One protocol, `slm answer-check endpoint <url> [--model NAME] [--key]` points the answer check at it, `slm answer-check test` sends one test question, and `slm answer-check endpoint --remove` stops using it. An address on this machine needs no consent; any other address must use https and asks you at a terminal first. Its answers are **not calibrated against Jev's thresholds**: until you measure it on your own store (backend `jev-custom` in `answer_check_calibration.json`) it reports confidence but never makes a recall abstain. It does the answer check only, with no reordering. See [Answer Check](https://github.com/qualixar/superlocalmemory/blob/main/docs/answer-check.md).
-
 ## Privacy, by choice
 
 **On this Mac:** nothing about your questions or memories leaves the machine for this feature. The model runs in a local worker that is forbidden from using the network, and the only network use is the one-time setup download.

@@ -5,22 +5,12 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [4.2.40] — No false "truncated write" warning, and your own answer-check endpoint
+## [4.2.40] — No false "truncated write" warning on wider vectors
 
 ### Fixed
 
 - **No more false "truncated write" warnings on a store with wider vectors** ([#361](https://github.com/qualixar/superlocalmemory/issues/361)). A process that opened the store without the full engine (a CLI command, a hook, the light daemon path) still expected 768 floats, so every 1024-float vector from a model such as Qwen3-Embedding was reported as damaged, though nothing was wrong with it. The engine now reads the store's own vector width when it opens the database, from the live embedding space, its signature or the stored vectors. Until a process knows the width, a length it has not checked is logged at debug level, not reported as damage. A vector that really is the wrong width for the store is still reported, once per length.
 - **The Windows test lane no longer fails at random on the daemon start test.** The test's stand-in daemon stopped for good when a dropped probe connection raised a connection reset, which Windows does and Linux and macOS do not. The stand-in now ignores that connection and keeps serving. No product code changed.
-
-### Added
-
-- **Your own answer-check endpoint, as an option next to Jev** ([#360](https://github.com/qualixar/superlocalmemory/issues/360)). Jev stays the default and is never replaced on its own. If you run a service that speaks Jev's System One protocol, `slm answer-check endpoint <url> [--model NAME] [--key]` points the answer check at it, `slm answer-check test` sends one test question, `slm answer-check` shows what is in use and `slm answer-check endpoint --remove` stops using it. The key is optional and kept in SLM's key store. An address on this machine needs no consent; any other address must use https and asks you at a terminal to agree first, with a receipt in the audit chain. See [Answer Check](docs/answer-check.md#your-own-endpoint-instead-of-jev-optional-4240).
-
-### Known limits
-
-- **Your own endpoint is not calibrated against Jev's thresholds.** Until you measure it on your own store (an entry with backend `jev-custom` in `answer_check_calibration.json`), it reports how sure it is but never makes a recall abstain.
-- It does the answer check only: no reordering, and the background judges keep using Jev.
-- It is set up from the command line. The dashboard sets up Jev and the on-device check; saving either there switches back from your own endpoint. Restart the daemon (`slm restart`) after a change.
 
 ## [4.2.39] — Fewer doubled skills in Codex, Antigravity reminders that arrive
 

@@ -301,9 +301,7 @@ dashboard's install token, the daemon capability, or an API key):
 | `sufficiency_judge` | `"auto"` | `auto`, `laya` (on this Mac), `jev` (online), or `off`. `auto` is the starting state before anyone chooses: the on-device check once an install exists that passed its check, otherwise exactly as `off`. It never resolves to `jev` on its own, and the dashboard never offers it — choosing writes an explicit `laya`, `jev`, or `off` |
 | `sufficiency_python`, `sufficiency_model`, `sufficiency_hf_home` | unset | Where the on-device model lives; written by the dashboard's setup/adopt flow, cleared by **Remove** |
 | `sufficiency_timeout_s` | `1.5` | Seconds the on-device check waits before giving up on one recall |
-| `sufficiency_jev_provider` | `"typesafe"` | `typesafe`, `openrouter`, or `custom` (your own System One-compatible endpoint, 4.2.40; see [Answer Check](answer-check.md#your-own-endpoint-instead-of-jev-optional-4240)) |
-| `sufficiency_jev_endpoint` | `""` | Your own endpoint's address (provider `custom` only). Not calibrated against Jev's thresholds: it never makes a recall abstain until measured on your store |
-| `sufficiency_jev_model` | `""` | Model name to ask your own endpoint for; empty accepts any |
+| `sufficiency_jev_provider` | `"typesafe"` | `typesafe` or `openrouter` |
 | `sufficiency_jev_consent` | `false` | Must be explicitly `true`; set only by the dashboard's consent checkbox |
 | `sufficiency_jev_timeout_s` | `2.0` | Seconds the online check waits for a reply |
 | `sufficiency_jev_rerank`, `sufficiency_jev_rerank_consent` | `false` | Reordering with Jev and its own consent; both must be `true`; set only by the dashboard switch |

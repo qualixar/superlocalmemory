@@ -103,44 +103,6 @@ switch the answer check to **On this Mac** or **Off**, remove the key, untick
 the Jev notice, or change provider. The dashboard's System card line ends in
 **· reordering on** while it is running.
 
-## Your own endpoint instead of Jev (optional, 4.2.40)
-
-Jev is the online option and stays the default. If you run your own service
-that speaks Jev's System One protocol, you can point the answer check at it
-instead. It is never chosen for you.
-
-```bash
-slm answer-check endpoint http://127.0.0.1:8072/v1/systemone --model StartLux-Decision
-slm answer-check test        # one test question; must tell the answer apart from a decoy
-slm answer-check             # what the answer check uses now
-slm answer-check endpoint --remove   # stop using it; the answer check turns off
-slm restart                  # apply a change to the running daemon
-```
-
-- **What it must speak.** `POST` a JSON body `{"model", "state", "questions"}`,
-  where each question asks for a `"noul"` answer, and reply `200` with
-  `{"model", "answers"}` where each answer is `{"type": "noul", "noul": <0..1>}`.
-  This is the same request SLM sends to Jev.
-- **Model.** `--model` is sent as `model`, and only that model name is accepted
-  back. Without `--model`, SLM sends `default` and accepts any model name.
-- **Key.** Optional. `--key` asks for it hidden at the terminal and keeps it
-  in SLM's owner-only key store, never in a settings file. With no key, no
-  `Authorization` header is sent.
-- **Where it may be.** An address on this machine (`localhost`, `127.0.0.1`,
-  `::1`) keeps everything here and needs no consent. Any other address must
-  use `https://`, and sends each recall's question and top memories there,
-  so it asks you at a terminal to agree first and records that in the audit
-  chain. An agent or script cannot agree for you.
-- **Not calibrated against Jev's thresholds.** Jev's threshold was measured
-  on Jev and says nothing about your model. Until you measure your endpoint on
-  your own store, it reports how sure it is but **never makes a recall
-  abstain**. To give it a threshold, add an entry with backend `jev-custom` to
-  `answer_check_calibration.json` (see [Calibrating on your own store](#calibrating-on-your-own-store)).
-- **The answer check only.** It does not reorder results, and the background
-  judges (memory kinds, the judge ladder) keep using Jev only.
-- **Dashboard.** The dashboard sets up Jev. While your own endpoint is chosen,
-  saving Jev or the on-device check in the dashboard switches back from it.
-
 ## Setting it up
 
 Everything here is configured from the dashboard. There is no config file
@@ -364,10 +326,8 @@ settings decide where memory text is sent and what is billed.
 | `sufficiency_judge` | `auto` (default) \| `laya` \| `jev` \| `off` | Which check runs. `auto` is the starting state before anyone chooses: the on-device check when an install exists that passed its check, otherwise exactly as `off`. It never resolves to the online option by itself, and the dashboard never offers it — choosing writes an explicit `laya`, `jev`, or `off` |
 | `sufficiency_python`, `sufficiency_model`, `sufficiency_hf_home` | paths | Set automatically by the dashboard's "Set up" and "Advanced → Use an existing install" flows |
 | `sufficiency_timeout_s` | seconds | How long the on-device check waits before giving up on a single recall |
-| `sufficiency_jev_provider` | `typesafe` (default) \| `openrouter` \| `custom` | Which provider the online option uses. `custom` is your own endpoint, set with `slm answer-check endpoint` |
-| `sufficiency_jev_endpoint` | URL, default empty | Your own endpoint, used only with provider `custom`. `http://` only on this machine; `https://` anywhere else |
-| `sufficiency_jev_model` | name, default empty | The model to ask your own endpoint for. Empty sends `default` and accepts any model |
-| `sufficiency_jev_consent` | `true` \| `false` | Must be explicitly `true`, set only by ticking the consent box (or, for your own endpoint off this machine, by agreeing at the terminal). Not needed for your own endpoint on this machine |
+| `sufficiency_jev_provider` | `typesafe` \| `openrouter` | Which hosted provider the online option uses |
+| `sufficiency_jev_consent` | `true` \| `false` | Must be explicitly `true`, set only by ticking the consent box |
 | `sufficiency_jev_timeout_s` | seconds | How long the online option waits for a provider reply |
 | `sufficiency_jev_rerank` | `true` \| `false` (default) | Whether the online option also reorders the top results. Set only by the dashboard switch |
 | `sufficiency_jev_rerank_consent` | `true` \| `false` (default) | Must be explicitly `true`, set only by ticking the switch next to its notice. Cleared whenever reordering is turned off |
