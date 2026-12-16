@@ -197,3 +197,61 @@ def test_upgrade_hosts_reports_plugin_managed_claude_code(files, monkeypatch, ap
     assert result["status"] == "verified", result
     assert "plugin" in result["detail"] and "claude plugin update" in result["detail"]
     assert settings.read_bytes() == before
+
+
+# 4.2.39: the Codex upgrade does not copy skills the Codex plugin already supplies.
+
+def _enable_codex_plugin(home) -> None:
+    (home / ".codex").mkdir(parents=True, exist_ok=True)
+    (home / ".codex" / "config.toml").write_text(
+        '[plugins."superlocalmemory-codex@qualixar"]\nenabled = true\n', encoding="utf-8")
+
+
+@pytest.fixture
+def fake_home(tmp_path, monkeypatch):
+    home = tmp_path / "plugin-home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+def test_upgrade_hosts_codex_with_the_plugin_writes_no_skills_and_says_so(
+        files, fake_home) -> None:
+    _, hooks = files
+    _write(hooks, _old_codex_hooks())
+    _enable_codex_plugin(fake_home)
+
+    result = host_upgrades._upgrade_host("codex", apply=True, already_integrated=True)
+
+    assert result["status"] == "updated", result
+    assert "from the Codex plugin" in result["detail"]
+    assert "none were written" in result["detail"]
+    assert "0 skill file(s)" not in result["detail"]
+    assert not (fake_home / ".agents").exists()
+    assert (fake_home / ".codex" / "agents" / "slm-memory-advisor.toml").exists()
+
+
+def test_upgrade_hosts_codex_preview_with_the_plugin_says_so(files, fake_home) -> None:
+    _, hooks = files
+    _write(hooks, _old_codex_hooks())
+    _enable_codex_plugin(fake_home)
+
+    result = host_upgrades._upgrade_host("codex", apply=False, already_integrated=True)
+
+    assert result["status"] == "preview", result
+    assert "from the Codex plugin" in result["detail"]
+    assert not (fake_home / ".agents").exists()
+    assert not (fake_home / ".codex" / "agents").exists()
+
+
+def test_upgrade_hosts_codex_without_the_plugin_still_writes_skills(files, fake_home) -> None:
+    _, hooks = files
+    _write(hooks, _old_codex_hooks())
+
+    result = host_upgrades._upgrade_host("codex", apply=True, already_integrated=True)
+
+    assert result["status"] == "updated", result
+    assert "from the Codex plugin" not in result["detail"]
+    assert f"{len(codex_assets.SKILLS)} skill file(s)" in result["detail"]
+    assert (fake_home / ".agents" / "skills" / "slm-recall" / "SKILL.md").exists()

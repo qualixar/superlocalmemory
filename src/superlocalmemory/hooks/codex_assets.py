@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import sysconfig
+import tomllib
 from pathlib import Path
 
 SKILLS = (
@@ -203,6 +204,35 @@ def read_version_stamp(home: Path | None = None) -> str | None:
     return str(found) if found else None
 
 
+#: The Codex plugin's install name in ``~/.codex/config.toml``: a table named
+#: ``[plugins."superlocalmemory-codex@<marketplace>"]``.
+_CODEX_PLUGIN_PREFIX = "superlocalmemory-codex@"
+
+
+def codex_plugin_present(home: Path | None = None) -> bool:
+    """True when the SLM Codex plugin is enabled in ``home/.codex/config.toml``.
+
+    The plugin ships the same skills this installer copies, so with it enabled a
+    second copy under ``~/.agents/skills`` only makes Codex list every skill
+    twice.  A missing or unparsable file counts as "not present": the safe
+    reading is to keep installing the copies.
+    """
+    home = home or Path.home()
+    try:
+        config = tomllib.loads((home / ".codex" / "config.toml").read_text(encoding="utf-8"))
+    except (OSError, ValueError):  # tomllib.TOMLDecodeError and UnicodeDecodeError are ValueErrors
+        return False
+    plugins = config.get("plugins")
+    if not isinstance(plugins, dict):
+        return False
+    return any(
+        str(name).startswith(_CODEX_PLUGIN_PREFIX)
+        and isinstance(entry, dict)
+        and entry.get("enabled") is not False
+        for name, entry in plugins.items()
+    )
+
+
 def _skills_read_elsewhere(home: Path, skills_root: Path) -> list[str]:
     """Skill paths Codex may read that this installer does not write.
 
@@ -229,12 +259,18 @@ def install_assets(*, home: Path | None = None, dry_run: bool = False, force: bo
     since it did, is preserved and reported under ``agents_preserved`` rather
     than overwritten.  Pass ``force=True`` to overwrite anyway, which first
     copies the existing file aside with a ``.bak`` suffix.
+
+    When the Codex plugin is enabled it already supplies the skills, so none are
+    copied (``skills_written`` is empty and ``skills_from_plugin`` is true);
+    copies from an earlier install are left where they are.
     """
     home = home or Path.home()
-    source = _source_root()
-    missing = [skill for skill in SKILLS if not (source / skill / "SKILL.md").exists()]
-    if missing:
-        return {"success": False, "errors": [f"missing bundled skills: {', '.join(missing)}"]}
+    from_plugin = codex_plugin_present(home)
+    source = None if from_plugin else _source_root()
+    if source is not None:
+        missing = [skill for skill in SKILLS if not (source / skill / "SKILL.md").exists()]
+        if missing:
+            return {"success": False, "errors": [f"missing bundled skills: {', '.join(missing)}"]}
 
     skills_root, agents_root = home / ".agents" / "skills", home / ".codex" / "agents"
     manifest = _read_manifest(agents_root)
@@ -248,26 +284,28 @@ def install_assets(*, home: Path | None = None, dry_run: bool = False, force: bo
         else:
             preserved.append(str(target))
 
-    skill_targets = [skills_root / skill / "SKILL.md" for skill in SKILLS]
+    skill_targets = [] if from_plugin else [skills_root / skill / "SKILL.md" for skill in SKILLS]
     result = {
         "success": True,
         "dry_run": dry_run,
         "skills": list(SKILLS),
         "agents": [filename for filename, _, _ in writable],
         "skills_written": [str(path) for path in skill_targets],
+        "skills_from_plugin": from_plugin,
         "agents_written": [str(target) for _, _, target in writable],
         "agents_preserved": preserved,
-        "skills_read_elsewhere": _skills_read_elsewhere(home, skills_root),
+        "skills_read_elsewhere": [] if from_plugin else _skills_read_elsewhere(home, skills_root),
     }
     if dry_run:
         return result
 
-    skills_root.mkdir(parents=True, exist_ok=True)
     agents_root.mkdir(parents=True, exist_ok=True)
-    for skill in SKILLS:
-        target = skills_root / skill
-        target.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(source / skill / "SKILL.md", target / "SKILL.md")
+    if not from_plugin:
+        skills_root.mkdir(parents=True, exist_ok=True)
+        for skill in SKILLS:
+            target = skills_root / skill
+            target.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source / skill / "SKILL.md", target / "SKILL.md")
     for filename, content, target in writable:
         if force and target.exists():
             shutil.copy2(target, target.with_suffix(target.suffix + ".bak"))
@@ -319,7 +357,12 @@ def status_assets(*, home: Path | None = None) -> dict:
     home = home or Path.home()
     skills = [x for x in SKILLS if (home / ".agents" / "skills" / x / "SKILL.md").exists()]
     agents = [x for x in AGENTS if (home / ".codex" / "agents" / x).exists()]
+    # With the plugin enabled it supplies the skills, so missing or older copies
+    # under ~/.agents/skills are not a fault.
+    from_plugin = codex_plugin_present(home)
+    skills_ok = from_plugin or len(skills) == len(SKILLS)
     return {
-        "installed": len(skills) == len(SKILLS) and len(agents) == len(AGENTS),
+        "installed": skills_ok and len(agents) == len(AGENTS),
         "skills": skills, "agents": agents, "version": read_version_stamp(home),
+        "skills_from_plugin": from_plugin,
     }

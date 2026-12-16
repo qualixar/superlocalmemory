@@ -469,9 +469,14 @@ def _upgrade_host(host: str, *, apply: bool, already_integrated: bool) -> dict[s
         preserved = assets.get("agents_preserved") or []
         elsewhere = assets.get("skills_read_elsewhere") or []
 
-        detail = f"{action} {len(written)} skill file(s) and {len(agents_written)} subagent file(s)"
-        if written:
-            detail += f" under {Path(written[0]).parent.parent}"
+        if assets.get("skills_from_plugin"):
+            # The enabled Codex plugin already supplies the skills; none are copied.
+            detail = (f"skills come from the Codex plugin and none were written; "
+                      f"{action} {len(agents_written)} subagent file(s)")
+        else:
+            detail = f"{action} {len(written)} skill file(s) and {len(agents_written)} subagent file(s)"
+            if written:
+                detail += f" under {Path(written[0]).parent.parent}"
         detail += f"; hooks: {_HOOK_WORDS[hooks['status']]}; MCP block preserved"
         if preserved:
             names = ", ".join(Path(x).name for x in preserved)

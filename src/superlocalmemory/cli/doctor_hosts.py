@@ -168,6 +168,13 @@ def codex_cache_note(found: dict[str, str], home: Path | None = None) -> str:
     managed = found.get("superlocalmemory-codex")
     if not managed or not (home / ".codex" / "plugins").is_dir():
         return ""
+    # With the plugin enabled it supplies the skills and nothing is copied to
+    # ~/.agents/skills, so a note about those copies would describe files that
+    # do not exist.
+    from superlocalmemory.hooks.codex_assets import codex_plugin_present
+
+    if codex_plugin_present(home):
+        return ""
     cached = _from_manifests(home / ".codex" / "plugins").get("superlocalmemory-codex")
     if not cached or cached == managed:
         return ""
