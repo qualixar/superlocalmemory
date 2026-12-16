@@ -56,18 +56,28 @@ while True:
         continue  # accept, never answer: a port reserved before HTTP is up
     if mode == "slow":
         time.sleep(delay)  # alive and listening already; slow to answer
-    data = conn.recv(65536).decode("latin-1")
-    health = health_path.read_text()
-    stopping = data.startswith("POST /stop")
-    if data.startswith("GET /health"):
-        body = health
-    elif stopping:
-        body = json.dumps({"status": "stopping"})
-    else:
-        body = json.dumps({"ok": True, "fact_ids": ["stub-fact"]})
-    raw = body.encode()
-    conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
-                 + str(len(raw)).encode() + b"\r\nConnection: close\r\n\r\n" + raw)
+    # A probe that gave up (its read limit ran out while this stub was still
+    # starting) leaves a dead connection in the backlog. On Windows reading or
+    # answering it raises ConnectionResetError/ConnectionAbortedError, and an
+    # unhandled one killed the stub, so the waiting client saw a daemon that
+    # died while starting: the Windows lane's recurring "AssertionError: None".
+    # A real daemon (uvicorn) drops such a connection and keeps serving.
+    try:
+        data = conn.recv(65536).decode("latin-1")
+        health = health_path.read_text()
+        stopping = data.startswith("POST /stop")
+        if data.startswith("GET /health"):
+            body = health
+        elif stopping:
+            body = json.dumps({"status": "stopping"})
+        else:
+            body = json.dumps({"ok": True, "fact_ids": ["stub-fact"]})
+        raw = body.encode()
+        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                     + str(len(raw)).encode() + b"\r\nConnection: close\r\n\r\n" + raw)
+    except OSError:
+        conn.close()
+        continue
     conn.close()
     if stopping:
         srv.close()
@@ -148,12 +158,15 @@ def stubs(tmp_path):
 def test_a_starting_daemon_is_waited_for_and_the_call_goes_through(stubs, no_spawn):
     from superlocalmemory.cli import daemon
 
-    _proc, _descriptor = stubs(delay=1.5)
+    proc, _descriptor = stubs(delay=1.5)
     began = time.monotonic()
     response = daemon.daemon_request("POST", "/remember", {"content": "probe"})
     took = time.monotonic() - began
 
-    assert response is not None and response.get("fact_ids") == ["stub-fact"], response
+    assert response is not None and response.get("fact_ids") == ["stub-fact"], (
+        f"response={response!r} after {took:.2f}s; stub exit code={proc.poll()!r}; "
+        f"diagnosis={daemon.describe_daemon_unavailability()!r}"
+    )
     assert 1.0 <= took < 8.0, took
 
 
