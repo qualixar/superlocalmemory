@@ -138,7 +138,8 @@ for (const [srcDir, outDir] of [[SRC_AGENTS, 'agents'], [SRC_COMMANDS, 'commands
     agents: './agents/',
     commands: './commands/',
     hooks: './hooks/hooks.json',
-    mcpServers: './.codex/config.toml',
+    // Codex reads this file as JSON; the TOML sample gave it no server at all.
+    mcpServers: './mcp.json',
     interface: {
       displayName: 'SuperLocalMemory',
       shortDescription: 'Local-first agent memory with auditable retrieval',
@@ -164,6 +165,17 @@ for (const [srcDir, outDir] of [[SRC_AGENTS, 'agents'], [SRC_COMMANDS, 'commands
     },
   }, null, 2) + '\n');
 }
+
+// 3b1. mcp.json — the server Codex starts for this plugin. Codex expands no
+//      ${VAR} in a plugin's server file, so the start command in .mcp.json (the
+//      Claude-format manifest below) cannot be used here. `slm` on PATH works on
+//      every platform, and a [mcp_servers.superlocalmemory] block in the user's
+//      own config.toml still replaces this one.
+files.set('mcp.json', JSON.stringify({
+  mcpServers: {
+    superlocalmemory: { command: 'slm', args: ['mcp'], env: { SLM_AGENT_ID: AGENT_ID } },
+  },
+}, null, 2) + '\n');
 
 // 3b2. The icon the directory and the composer show (interface.logo/composerIcon).
 files.set('assets/icon.svg', readFileSync(join(ROOT, 'assets', 'branding', 'slm-mark.svg'), 'utf8'));
@@ -229,7 +241,7 @@ files.set('assets/icon.svg', readFileSync(join(ROOT, 'assets', 'branding', 'slm-
     '- `scripts/*` — the launcher and venv bootstrap resolve paths from\n' +
     '  `SLM_DATA_DIR`; the Claude versions require `CLAUDE_PLUGIN_ROOT`\n' +
     '  and `CLAUDE_PLUGIN_DATA`, which Codex does not set.\n' +
-    '- `.codex/config.toml` — Codex MCP configuration\n' +
+    '- `.codex/config.toml` — sample block for a project or global Codex config; the plugin itself uses `mcp.json`\n' +
     '- `hooks/hooks.json` — Codex hook schema\n\n' +
     'Regenerate: `npm run build:codex-plugin` (or `node scripts/build-codex-plugin.mjs`).\n');
 }

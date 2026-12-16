@@ -23,6 +23,7 @@ Version: **4.2.39**
 - `assets/icon.svg`
 - `commands/slm-cache.md`
 - `commands/slm-loop.md`
+- `mcp.json`
 - `skills/slm-bot-memory/SKILL.md`
 - `skills/slm-cache/SKILL.md`
 - `skills/slm-cli/SKILL.md`
@@ -50,7 +51,7 @@ These are Codex-shaped and are maintained in this directory:
 - `scripts/*` — the launcher and venv bootstrap resolve paths from
   `SLM_DATA_DIR`; the Claude versions require `CLAUDE_PLUGIN_ROOT`
   and `CLAUDE_PLUGIN_DATA`, which Codex does not set.
-- `.codex/config.toml` — Codex MCP configuration
+- `.codex/config.toml` — sample block for a project or global Codex config; the plugin itself uses `mcp.json`
 - `hooks/hooks.json` — Codex hook schema
 
 Regenerate: `npm run build:codex-plugin` (or `node scripts/build-codex-plugin.mjs`).

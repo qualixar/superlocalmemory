@@ -21,7 +21,7 @@
   "agents": "./agents/",
   "commands": "./commands/",
   "hooks": "./hooks/hooks.json",
-  "mcpServers": "./.codex/config.toml",
+  "mcpServers": "./mcp.json",
   "interface": {
     "displayName": "SuperLocalMemory",
     "shortDescription": "Local-first agent memory with auditable retrieval",

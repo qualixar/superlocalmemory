@@ -112,7 +112,7 @@ codex plugin add superlocalmemory-codex@qualixar
 
 `slm doctor` and `slm upgrade-hosts` print these commands when the plugin is older than SLM. Restart Codex afterwards.
 
-Review and trust the new hooks in Codex with `/hooks`. The agent rules in
+Review and trust the hooks in Codex with `/hooks`, after the first install and after **every** plugin update: Codex switches a plugin's hooks off when its contents change and shows them as failed ("plugin contents changed; hook approval required") until you do. The agent rules in
 `codex-plugin/AGENTS.md` are not written for you: append them to your
 `AGENTS.md` ([details](../codex-plugin/README.md)).
 

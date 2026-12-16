@@ -590,3 +590,18 @@ class TestCodexPluginStaysInSyncWithItsSource:
             assert all(v == version for v in stale), (
                 f"{rel} states {sorted(set(stale))}, manifest says {version}"
             )
+
+
+def test_codex_gets_a_json_server_file_it_can_read():
+    """Codex parses the file named by ``mcpServers`` as JSON and expands no ``${VAR}`` in it.
+
+    The manifest named the TOML sample, so the plugin gave Codex no server at all.
+    """
+    root = Path(__file__).resolve().parents[2] / "codex-plugin"
+    manifest = json.loads((root / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8"))
+    path = manifest["mcpServers"]
+    assert path.startswith("./") and path.endswith(".json")
+
+    server = json.loads((root / path).read_text(encoding="utf-8"))["mcpServers"]["superlocalmemory"]
+    assert server == {"command": "slm", "args": ["mcp"], "env": {"SLM_AGENT_ID": "codex"}}
+    assert "${" not in json.dumps(server)
