@@ -168,16 +168,17 @@ def codex_cache_note(found: dict[str, str], home: Path | None = None) -> str:
     managed = found.get("superlocalmemory-codex")
     if not managed or not (home / ".codex" / "plugins").is_dir():
         return ""
-    # With the plugin enabled it supplies the skills and nothing is copied to
-    # ~/.agents/skills, so a note about those copies would describe files that
-    # do not exist.
-    from superlocalmemory.hooks.codex_assets import codex_plugin_present
-
-    if codex_plugin_present(home):
-        return ""
     cached = _from_manifests(home / ".codex" / "plugins").get("superlocalmemory-codex")
     if not cached or cached == managed:
         return ""
+    from superlocalmemory.hooks.codex_assets import codex_plugin_present
+
+    # An enabled plugin is the only source of the skills, so an old one matters;
+    # nothing is copied to ~/.agents/skills, and upgrade-hosts cannot refresh it.
+    if codex_plugin_present(home):
+        return (f"Codex's skills come from its SLM plugin, which is {cached} while the rest is "
+                f"{managed}; refresh it with: codex plugin marketplace upgrade qualixar && "
+                "codex plugin add superlocalmemory-codex@qualixar")
     return (f"Codex's own plugin cache holds a {cached} copy, which `slm upgrade-hosts` "
             f"does not refresh (it refreshes the {managed} assets Codex reads from "
             "~/.agents/skills and ~/.codex/agents)")

@@ -139,7 +139,7 @@ def test_slm_doctor_warns_before_and_passes_after(home, monkeypatch, tmp_path) -
     assert STALE in after["detail"]  # named as a note, not counted
 
 
-# 4.2.39: when the Codex plugin supplies the skills, doctor says nothing about skill copies.
+# 4.2.39: when the Codex plugin supplies the skills, doctor talks about the plugin, not skill copies.
 
 def _enable_codex_plugin(home: Path) -> None:
     (home / ".codex").mkdir(parents=True, exist_ok=True)
@@ -147,13 +147,23 @@ def _enable_codex_plugin(home: Path) -> None:
         '[plugins."superlocalmemory-codex@qualixar"]\nenabled = true\n', encoding="utf-8")
 
 
-def test_the_cache_note_is_silent_when_the_plugin_supplies_the_skills(home) -> None:
+def test_an_old_plugin_is_named_with_its_own_command_when_it_supplies_the_skills(home) -> None:
     _enable_codex_plugin(home)
     _stale_plugin_cache(home)
     _refresh(home)
-    found = doctor_hosts.installed_plugin_versions()
+    note = doctor_hosts.codex_cache_note(doctor_hosts.installed_plugin_versions(), home)
 
-    assert doctor_hosts.codex_cache_note(found, home) == ""
+    assert STALE in note and _package_version() in note
+    assert "codex plugin marketplace upgrade qualixar" in note
+    assert "~/.agents/skills" not in note  # no copies exist to talk about
+
+
+def test_no_note_when_the_enabled_plugin_is_current(home) -> None:
+    _enable_codex_plugin(home)
+    _stale_plugin_cache(home, _package_version())
+    _refresh(home)
+
+    assert doctor_hosts.codex_cache_note(doctor_hosts.installed_plugin_versions(), home) == ""
 
 
 def test_the_cache_note_still_speaks_without_the_plugin_entry(home) -> None:
