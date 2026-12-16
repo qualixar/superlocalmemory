@@ -273,15 +273,33 @@ def _hub_dirs(hf_home: str) -> list[Path]:
 
 # -- whether Jev may run -----------------------------------------------------
 
-def _jev_target(retrieval_config: Any) -> tuple[str, Any] | None:
-    """(provider, key store) when the hosted check may run, else None.
+def _custom_endpoint_target(retrieval_config: Any) -> tuple[str, str] | None:
+    """(endpoint, model) of the person's own endpoint (#360), or None with a log
+    line saying why it may not run. Its key is optional; its consent is needed
+    only when the address is not this machine."""
+    from superlocalmemory.retrieval import jev_judge
 
+    endpoint = str(getattr(retrieval_config, "sufficiency_jev_endpoint", "") or "").strip()
+    problem = jev_judge.custom_endpoint_problem(endpoint)
+    if problem:
+        logger.info("Answer check (own endpoint) off: %s", problem)
+        return None
+    if (jev_judge.endpoint_needs_consent(endpoint)
+            and getattr(retrieval_config, "sufficiency_jev_consent", False) is not True):
+        logger.info("Answer check (own endpoint) off: the endpoint is not on this machine "
+                    "and sending memories to it was not accepted")
+        return None
+    model = str(getattr(retrieval_config, "sufficiency_jev_model", "") or "").strip()
+    return endpoint, model
+
+
+def _jev_target(retrieval_config: Any) -> tuple[str, Any, str, str] | None:
+    """(provider, key store, endpoint, model) when the hosted check may run, else None.
+
+    Endpoint and model are "" for Jev itself (they are pinned in ``jev_judge``).
     Consent must be the boolean True: a hand-edited "true" is not someone
     accepting that memory text leaves the machine.
     """
-    if getattr(retrieval_config, "sufficiency_jev_consent", False) is not True:
-        logger.info("Answer check (Jev) off: sending memories to the provider was not accepted")
-        return None
     try:
         from superlocalmemory.core import judge_keys
 
@@ -289,6 +307,15 @@ def _jev_target(retrieval_config: Any) -> tuple[str, Any] | None:
         provider = provider.strip().lower()
         if provider not in judge_keys.PROVIDERS:
             logger.info("Answer check (Jev) off: unknown provider %r", provider[:40])
+            return None
+        if provider == "custom":
+            own = _custom_endpoint_target(retrieval_config)
+            if own is None:
+                return None
+            return provider, judge_keys.JudgeKeyStore(), own[0], own[1]
+        if getattr(retrieval_config, "sufficiency_jev_consent", False) is not True:
+            logger.info("Answer check (Jev) off: sending memories to the provider "
+                        "was not accepted")
             return None
         store = judge_keys.JudgeKeyStore()
         if store.has_key(provider) is not True:
@@ -300,7 +327,7 @@ def _jev_target(retrieval_config: Any) -> tuple[str, Any] | None:
     except Exception as exc:  # noqa: BLE001 — never log the message: it may name a key
         logger.warning("Answer check (Jev) off: key check failed (%s)", type(exc).__name__)
         return None
-    return provider, store
+    return provider, store, "", ""
 
 
 def jev_rerank_k(retrieval_config: Any) -> int:
@@ -316,6 +343,9 @@ def jev_rerank_k(retrieval_config: Any) -> int:
     global _rerank_k_warned
     if _mode(retrieval_config) != MODE_JEV:
         return 0
+    provider = str(getattr(retrieval_config, "sufficiency_jev_provider", "") or "")
+    if provider.strip().lower() == "custom":
+        return 0  # an own endpoint (#360) does the answer check only
     on = getattr(retrieval_config, "sufficiency_jev_rerank", False)
     consent = getattr(retrieval_config, "sufficiency_jev_rerank_consent", False)
     if on is not True or consent is not True:
@@ -451,7 +481,9 @@ def _construct_laya(plan: _LayaPlan) -> Any:
         return None
 
 
-def _construct_jev(provider: str, store: Any, timeout_s: float, rerank_k: int) -> Any:
+def _construct_jev(provider: str, store: Any, timeout_s: float, rerank_k: int,
+                   **own_endpoint: str) -> Any:
+    """``own_endpoint`` is ``endpoint=`` and ``model=``, for provider "custom" only."""
     try:
         from superlocalmemory.infra.data_root import canonical_data_root
         from superlocalmemory.retrieval import jev_judge
@@ -460,7 +492,8 @@ def _construct_jev(provider: str, store: Any, timeout_s: float, rerank_k: int) -
         # withdrawn in any process stops this one too.
         return jev_judge.JevSufficiencyJudge(provider=provider, key_store=store,
                                              timeout_s=timeout_s, rerank_k=rerank_k,
-                                             state_dir=canonical_data_root())
+                                             state_dir=canonical_data_root(),
+                                             **own_endpoint)
     except NotImplementedError:
         logger.info("Answer check (Jev) off: the hosted check is not available in this build")
     except Exception as exc:  # noqa: BLE001 — never log the message: it may name a key
@@ -486,7 +519,7 @@ def session_rank_judge(retrieval_config: Any, timeout_s: float) -> Any | None:
     target = _jev_target(retrieval_config)
     if target is None:
         return None
-    provider, store = target
+    provider, store, _endpoint, _model = target
     return _construct_jev(provider, store, timeout_s, k)
 
 
@@ -517,7 +550,9 @@ def build_sufficiency_judge(retrieval_config: Any) -> Any:
         timeout_s = _positive_float(getattr(retrieval_config, "sufficiency_jev_timeout_s", None),
                                     _DEFAULT_JEV_TIMEOUT_S)
         rerank_k = jev_rerank_k(retrieval_config)
-        return _acquire(None, lambda: _construct_jev(target[0], target[1], timeout_s, rerank_k))
+        provider, store, endpoint, model = target
+        own = {"endpoint": endpoint, "model": model} if provider == "custom" else {}
+        return _acquire(None, lambda: _construct_jev(provider, store, timeout_s, rerank_k, **own))
     logger.warning("Answer check off: retrieval.sufficiency_judge=%r is not one of "
                    "off, auto, laya, jev", mode[:40])
     return None

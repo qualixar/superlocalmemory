@@ -20,9 +20,28 @@ from typing import Any
 _PROVIDER_NAMES = {"typesafe": "TypeSafe", "openrouter": "OpenRouter"}
 
 
+def _provider(retrieval: Any) -> str:
+    return str(getattr(retrieval, "sufficiency_jev_provider", "") or "").strip().lower()
+
+
+def _own_endpoint_is_local(retrieval: Any) -> bool:
+    """True when the check is the person's own endpoint (#360) on this machine:
+    then nothing leaves it, whatever the consent says."""
+    if _provider(retrieval) != "custom":
+        return False
+    endpoint = str(getattr(retrieval, "sufficiency_jev_endpoint", "") or "").strip()
+    try:
+        from superlocalmemory.core.outbound_redaction import is_local_endpoint
+
+        return is_local_endpoint(endpoint)
+    except Exception:  # noqa: BLE001 — wording only; when unsure, say it leaves
+        return False
+
+
 def online_check_on(retrieval: Any) -> bool:
     mode = str(getattr(retrieval, "sufficiency_judge", "") or "").strip().lower()
-    return mode == "jev" and getattr(retrieval, "sufficiency_jev_consent", False) is True
+    return (mode == "jev" and getattr(retrieval, "sufficiency_jev_consent", False) is True
+            and not _own_endpoint_is_local(retrieval))
 
 
 def _reorder_count(retrieval: Any) -> int:
@@ -41,8 +60,11 @@ def online_check_notice(retrieval: Any) -> str:
     """"" while the online answer check is off; else what it sends, and to whom."""
     if not online_check_on(retrieval):
         return ""
-    provider = str(getattr(retrieval, "sufficiency_jev_provider", "") or "").strip().lower()
+    provider = _provider(retrieval)
     name = _PROVIDER_NAMES.get(provider, "the provider you chose")
+    if provider == "custom":
+        return ("The online answer check is on: each recall sends its question and "
+                "its top memories to your own endpoint.")
     reorder = _reorder_count(retrieval)
     extra = f", and up to {reorder} memories to reorder them" if reorder else ""
     return (

@@ -540,7 +540,17 @@ class RetrievalConfig:
     sufficiency_timeout_s: float = 1.5
     # Hosted Jev. The key is NOT here: it lives in its own owner-only file
     # (core/judge_keys.py) so no config dump can ever carry it.
-    sufficiency_jev_provider: str = "typesafe"  # "typesafe" | "openrouter"
+    sufficiency_jev_provider: str = "typesafe"  # "typesafe" | "openrouter" | "custom"
+    # #360: with provider "custom", your own endpoint that speaks Jev's System
+    # One protocol, and the model name to ask it for ("" = send "default" and
+    # accept whatever model answers). Jev stays the default; this is never
+    # chosen for you. Its answers are NOT calibrated against Jev's thresholds:
+    # until you measure it on your own store it reports confidence but never
+    # makes a recall abstain. A loopback address keeps everything on this
+    # machine and needs no consent; any other address needs
+    # sufficiency_jev_consent, like Jev. Set with `slm answer-check endpoint`.
+    sufficiency_jev_endpoint: str = ""
+    sufficiency_jev_model: str = ""
     sufficiency_jev_consent: bool = False
     sufficiency_jev_timeout_s: float = 2.0
     # Optional, inside the Jev option only: the same single request also asks

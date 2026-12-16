@@ -30,7 +30,11 @@ import stat
 import tempfile
 from pathlib import Path
 
-PROVIDERS = ("typesafe", "openrouter")
+#: Where Jev itself is served. The dashboard offers only these.
+JEV_PROVIDERS = ("typesafe", "openrouter")
+#: Every provider a key can be kept for. "custom" is the person's own
+#: System One-compatible endpoint (#360); its key is optional.
+PROVIDERS = (*JEV_PROVIDERS, "custom")
 
 _SECRETS_DIRNAME = "secrets"
 _MIN_KEY_LEN = 8
@@ -367,4 +371,4 @@ class JudgeKeyStore:
         return "****"
 
 
-__all__ = ["PROVIDERS", "JudgeKeyStore", "JudgeKeyStoreError", "is_usable_key"]
+__all__ = ["JEV_PROVIDERS", "PROVIDERS", "JudgeKeyStore", "JudgeKeyStoreError", "is_usable_key"]

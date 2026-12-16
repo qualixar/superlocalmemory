@@ -69,6 +69,10 @@ def cmd_consent(args: Namespace) -> int:
             return _refused(command, "giving consent asks a person at a terminal; an agent or a "
                                      "script cannot agree for you. Withdrawing works anywhere.",
                             use_json, "NEEDS_A_PERSON")
+        if judge == "jev" and provider == "custom":
+            return _refused(command, "the background judges use Jev only, not your own "
+                                     "answer-check endpoint; nothing would be sent.",
+                            use_json, "ANSWER_CHECK_NOT_JEV")
         if judge != "jev" or not checked:
             return _refused(command, "turn on the online answer check with Jev first (dashboard, "
                                      "Settings); the background judges use the same connection.",

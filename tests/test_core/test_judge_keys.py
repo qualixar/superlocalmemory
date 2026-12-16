@@ -18,6 +18,7 @@ import stat
 import pytest
 
 from superlocalmemory.core.judge_keys import (
+    JEV_PROVIDERS,
     PROVIDERS,
     JudgeKeyStore,
     JudgeKeyStoreError,
@@ -37,7 +38,12 @@ def store(tmp_path) -> JudgeKeyStore:
 # ---------------------------------------------------------------------------
 
 def test_providers_are_typesafe_and_openrouter():
-    assert PROVIDERS == ("typesafe", "openrouter")
+    assert JEV_PROVIDERS == ("typesafe", "openrouter")
+
+
+def test_an_own_endpoint_can_keep_a_key_too():
+    # #360: "custom" is the person's own endpoint; Jev's providers come first.
+    assert PROVIDERS == ("typesafe", "openrouter", "custom")
 
 
 @pytest.mark.parametrize("method", ["has_key", "masked", "clear", "load"])

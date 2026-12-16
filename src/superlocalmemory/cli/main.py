@@ -92,6 +92,8 @@ _NO_DAEMON_COMMANDS = {
     # `slm tool` starts the daemon itself, only for a call (list/describe never need it).
     "tool",
     "flags", "measurement", "cues",
+    # 4.2.40 #360: own answer-check endpoint settings are files only.
+    "answer-check",
     "config", "evolve", "db",
     # v3.4.22 escape hatches — never auto-start the daemon on these.
     "disable", "enable", "clear-cache", "reconfigure", "benchmark",
@@ -1402,6 +1404,8 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     register_signing_parsers(sub)  # 4.2.30 WS-5 (D-16): signed memories, keyed audit chain
     from superlocalmemory.cli.consent_cmd import register_consent_parsers
     register_consent_parsers(sub)  # 4.2.30 W2: consents to send memory text off the machine
+    from superlocalmemory.cli.answer_check_cmd import register_answer_check_parsers
+    register_answer_check_parsers(sub)  # 4.2.40 #360: your own answer-check endpoint
     from superlocalmemory.cli.measurement_cmd import register_measurement_parsers
     register_measurement_parsers(sub)  # 4.2.30 D-28: what SLM measures and the off switch
     from superlocalmemory.cli.cues_cmd import register_cue_parsers

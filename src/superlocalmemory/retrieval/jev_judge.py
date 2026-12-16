@@ -34,6 +34,7 @@ from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -42,6 +43,7 @@ from superlocalmemory.core import recall_gate
 from superlocalmemory.core.judge_keys import JudgeKeyStore
 from superlocalmemory.core.judge_ladder import TierFailure
 from superlocalmemory.core.outbound_http import GatedClient
+from superlocalmemory.core.outbound_redaction import is_local_endpoint
 from superlocalmemory.encoding.memory_kind_recipe import KindAnswer, KindRecipe
 from superlocalmemory.retrieval import answer_question_forms as question_forms
 from superlocalmemory.retrieval import jev_kinds
@@ -79,6 +81,56 @@ JEV_ENDPOINTS: dict[str, tuple[str, str]] = {
     "typesafe": ("https://api.typesafe.ai/v1/systemone", "jev-1.13.0"),
     "openrouter": ("https://openrouter.ai/api/alpha/decisions", "typesafe/jev-1.13"),
 }
+
+#: The person's own endpoint that speaks the same System One protocol (#360).
+#: Its address and model come from the settings, never from this module, and
+#: nothing in this module was measured on it.
+CUSTOM_PROVIDER = "custom"
+#: The calibration key for an own endpoint. Never "jev": a threshold measured
+#: on Jev is not evidence about another model, so until this store has its own
+#: measurement (``judge_calibration_file``) the check cannot make a recall abstain.
+CUSTOM_BACKEND = "jev-custom"
+#: Sent as ``model`` when the person named none; any model name is then accepted back.
+CUSTOM_DEFAULT_MODEL = "default"
+_MAX_ENDPOINT_CHARS = 2048
+
+
+def custom_endpoint_problem(url: object) -> str:
+    """"" when ``url`` can be used as an own endpoint, else what is wrong, in plain words.
+
+    Only http(s) with a host. No user name or password in the address (a key
+    goes in the key store, never in a settings file). Plain http only to this
+    machine: anywhere else the question, the memories and any key would cross
+    the network unencrypted.
+    """
+    if not isinstance(url, str) or not url.strip():
+        return "No endpoint address is set."
+    url = url.strip()
+    if len(url) > _MAX_ENDPOINT_CHARS:
+        return "The endpoint address is too long."
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        has_login = bool(parts.username or parts.password)
+    except ValueError:
+        return "The endpoint address is not a valid web address."
+    if parts.scheme not in ("http", "https"):
+        return "The endpoint address must start with http:// or https://."
+    if not host:
+        return "The endpoint address has no host."
+    if has_login:
+        return ("Don't put a user name or key in the address; "
+                "save the key with --key instead.")
+    if parts.scheme == "http" and not is_local_endpoint(url):
+        return ("Plain http:// is only allowed for this machine (localhost); "
+                "use https:// for any other address.")
+    return ""
+
+
+def endpoint_needs_consent(url: str) -> bool:
+    """Whether sending to ``url`` takes memory text off this machine."""
+    return not is_local_endpoint(url)
+
 
 #: The fixed, public example used to test a key before it is trusted.
 _CHECK_QUESTION = "What is the capital of France?"
@@ -213,11 +265,19 @@ def _is_requested_model(returned: Any, requested: str) -> bool:
     return bool(_SNAPSHOT_SUFFIX.fullmatch(suffix))
 
 
+def _model_matches(returned: Any, expected: str | None) -> bool:
+    """``_is_requested_model``; with no model named (an own endpoint asked for
+    none), any non-empty model name."""
+    if expected is None:
+        return isinstance(returned, str) and bool(returned.strip())
+    return _is_requested_model(returned, expected)
+
+
 def _extract_probabilities(
-    payload: Any, keys: Sequence[str], expected_model: str
+    payload: Any, keys: Sequence[str], expected_model: str | None
 ) -> tuple[float, ...] | None:
     """Strict response validation: finite floats in [0, 1], every key answered."""
-    if not isinstance(payload, dict) or not _is_requested_model(payload.get("model"), expected_model):
+    if not isinstance(payload, dict) or not _model_matches(payload.get("model"), expected_model):
         return None
     answers = payload.get("answers")
     if not isinstance(answers, dict) or set(answers) != set(keys):
@@ -232,11 +292,12 @@ def _extract_probabilities(
 
 
 def _headers(key: str) -> dict[str, str]:
-    return {
-        "Authorization": f"Bearer {key}",
-        "Content-Type": "application/json",
-        "User-Agent": _user_agent(),
-    }
+    """Request headers. No Authorization header at all when there is no key:
+    an own endpoint may need none (#360)."""
+    headers = {"Content-Type": "application/json", "User-Agent": _user_agent()}
+    if key:
+        headers["Authorization"] = f"Bearer {key}"
+    return headers
 
 
 class JevSufficiencyJudge:
@@ -246,14 +307,32 @@ class JevSufficiencyJudge:
                  timeout_s: float = 2.0, top_k: int = 3,
                  recipe: JudgeRecipe = ACTIVE_RECIPE,
                  transport: Any = None, rerank_k: int = 0,
-                 state_dir: Path | None = None) -> None:
-        if provider not in JEV_ENDPOINTS:
+                 state_dir: Path | None = None, endpoint: str = "",
+                 model: str = "") -> None:
+        if provider == CUSTOM_PROVIDER:
+            problem = custom_endpoint_problem(endpoint)
+            if problem:
+                raise ValueError(problem)
+            self._endpoint = endpoint.strip()
+            #: None = no model was named: send the default, accept any answer.
+            self._expected_model: str | None = (model or "").strip() or None
+            self._model = self._expected_model or CUSTOM_DEFAULT_MODEL
+            backend = CUSTOM_BACKEND
+            # An own endpoint does the answer check only: no reordering.
+            rerank_k = 0
+        elif provider in JEV_ENDPOINTS:
+            self._endpoint, self._model = JEV_ENDPOINTS[provider]
+            self._expected_model = self._model
+            backend = "jev"
+        else:
             raise ValueError(
                 f"Unknown Jev provider {provider!r}. Choose one of: "
-                f"{', '.join(JEV_ENDPOINTS)}."
+                f"{', '.join([*JEV_ENDPOINTS, CUSTOM_PROVIDER])}."
             )
         self._provider = provider
-        self._endpoint, self._model = JEV_ENDPOINTS[provider]
+        #: False only for an own endpoint on this machine: nothing leaves it.
+        self._needs_consent = (provider != CUSTOM_PROVIDER
+                               or endpoint_needs_consent(self._endpoint))
         self._key_store = key_store
         self._timeout_s = timeout_s
         self.top_k = top_k
@@ -268,7 +347,7 @@ class JevSufficiencyJudge:
 
         # An unmeasured (backend, recipe) pair gets a threshold no probability
         # falls below: it reports confidence but never abstains on its own say-so.
-        calibration = calibration_or_unmeasured("jev", recipe)
+        calibration = calibration_or_unmeasured(backend, recipe)
         self._threshold = calibration.threshold
         self._calibration_status = calibration.status
         self._calibration_id = (
@@ -287,7 +366,17 @@ class JevSufficiencyJudge:
 
     @property
     def ready(self) -> bool:
-        return not self._hosted.closed and self._key_store.has_key(self._provider)
+        if self._hosted.closed:
+            return False
+        # An own endpoint may need no key; Jev always does.
+        return self._provider == CUSTOM_PROVIDER or self._key_store.has_key(self._provider)
+
+    @property
+    def is_custom(self) -> bool:
+        return self._provider == CUSTOM_PROVIDER
+
+    def _model_ok(self, returned: Any) -> bool:
+        return _model_matches(returned, self._expected_model)
 
     @property
     def closed(self) -> bool:
@@ -318,7 +407,7 @@ class JevSufficiencyJudge:
         if not self._still_chosen(rerank=False):
             return JudgeOutcome(None, STATUS_OFF)
         key = self._usable_key()
-        if not key:
+        if key is None:
             return JudgeOutcome(None, STATUS_UNAVAILABLE)
 
         body = self._prepare_body(query, docs)
@@ -368,18 +457,30 @@ class JevSufficiencyJudge:
             return True
         mode = str(stored.get("sufficiency_judge", MODE_JEV) or "").strip().lower()
         provider = str(stored.get("sufficiency_jev_provider", self._provider) or "")
-        if (mode != MODE_JEV or provider.strip().lower() != self._provider
-                or stored.get("sufficiency_jev_consent") is not True):
+        if mode != MODE_JEV or provider.strip().lower() != self._provider:
+            return False
+        if self.is_custom and (
+                str(stored.get("sufficiency_jev_endpoint", "") or "").strip() != self._endpoint
+                or str(stored.get("sufficiency_jev_model", "") or "").strip()
+                != (self._expected_model or "")):
+            # The own endpoint was changed or removed since this judge was built.
+            return False
+        if self._needs_consent and stored.get("sufficiency_jev_consent") is not True:
             return False
         if rerank:
             return (stored.get("sufficiency_jev_rerank") is True
                     and stored.get("sufficiency_jev_rerank_consent") is True)
         return True
 
-    def _usable_key(self) -> str:
+    def _usable_key(self) -> str | None:
+        """The key to send, "" for an own endpoint with no key saved, or None
+        when nothing may be sent."""
         if not self.ready:
-            return ""
-        return self._key_store.load(self._provider) or ""
+            return None
+        key = self._key_store.load(self._provider) or ""
+        if key or self.is_custom:
+            return key
+        return None
 
     def _prepare_body(self, query: str,
                       docs: list[JudgeDocument]) -> dict[str, Any] | None:
@@ -429,7 +530,7 @@ class JevSufficiencyJudge:
             logger.warning("jev_judge: non-JSON response from %s", self._provider)
             return None
         keys = list(body["questions"])
-        probabilities = _extract_probabilities(payload, keys, self._model)
+        probabilities = _extract_probabilities(payload, keys, self._expected_model)
         if probabilities is None:
             logger.warning(
                 "jev_judge: malformed response from %s; ignoring it", self._provider,
@@ -449,6 +550,10 @@ class JevSufficiencyJudge:
         only while the answer check itself is still Jev with its own consent.
         """
         if consent is not True or not recall_gate.is_background_work():
+            return None
+        if self.is_custom:
+            # An own endpoint is asked the answer check only; its consent and
+            # its protocol cover nothing else.
             return None
         if self._hosted.closed or not self._still_chosen(rerank=False):
             return None
@@ -481,6 +586,8 @@ class JevSufficiencyJudge:
         from superlocalmemory.retrieval import judge_ask
 
         if consent is not True or not recall_gate.is_background_work():
+            return None
+        if self.is_custom:
             return None
         if self._hosted.closed or not self._still_chosen(rerank=False):
             return None
@@ -612,11 +719,26 @@ class JevSufficiencyJudge:
 
 
 def check_connection(provider: str, key: str, *, timeout_s: float = 10.0,
-                     transport: Any = None) -> tuple[bool, str]:
-    """One billed request on a fixed, public example. (ok, plain-language reason)."""
-    if provider not in JEV_ENDPOINTS:
+                     transport: Any = None, endpoint: str = "",
+                     model: str = "") -> tuple[bool, str]:
+    """One billed request on a fixed, public example. (ok, plain-language reason).
+
+    For an own endpoint (``provider`` "custom"), ``endpoint`` and ``model`` come
+    from the settings and ``key`` may be "" (no Authorization header is sent).
+    """
+    expected: str | None
+    if provider == CUSTOM_PROVIDER:
+        problem = custom_endpoint_problem(endpoint)
+        if problem:
+            return False, problem
+        endpoint = endpoint.strip()
+        expected = (model or "").strip() or None
+        model = expected or CUSTOM_DEFAULT_MODEL
+    elif provider in JEV_ENDPOINTS:
+        endpoint, model = JEV_ENDPOINTS[provider]
+        expected = model
+    else:
         return False, "The service returned an error (unknown provider)."
-    endpoint, model = JEV_ENDPOINTS[provider]
 
     body = _build_request(model, _CHECK_QUESTION, _CHECK_MEMORIES, ACTIVE_RECIPE.question)
     if body is None:  # pragma: no cover — the fixed example never redacts to empty
@@ -648,16 +770,20 @@ def check_connection(provider: str, key: str, *, timeout_s: float = 10.0,
         except ValueError:
             return False, "The service returned an unexpected response."
 
-        probabilities = _extract_probabilities(payload, keys, model)
+        probabilities = _extract_probabilities(payload, keys, expected)
         if probabilities is None:
             return False, "The service returned an unexpected response."
 
         paris_score, meeting_score = probabilities
         if paris_score > 0.5 and meeting_score < 0.5:
+            if provider == CUSTOM_PROVIDER:
+                return True, "Your endpoint answered the test question correctly."
             return True, "The key was accepted."
         return False, "The service returned an unexpected response."
     finally:
         client.close()
 
 
-__all__ = ["JEV_ENDPOINTS", "HostedTransport", "JevSufficiencyJudge", "check_connection"]
+__all__ = ["CUSTOM_BACKEND", "CUSTOM_PROVIDER", "JEV_ENDPOINTS", "HostedTransport",
+           "JevSufficiencyJudge", "check_connection", "custom_endpoint_problem",
+           "endpoint_needs_consent"]

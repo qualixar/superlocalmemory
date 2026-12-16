@@ -633,6 +633,12 @@ def _cmd_consent_dispatch(args: Namespace) -> None:
     run(args)
 
 
+def _cmd_answer_check_dispatch(args: Namespace) -> None:
+    """4.2.40 #360: your own answer-check endpoint (cli/answer_check_cmd.py)."""
+    from superlocalmemory.cli.answer_check_cmd import run
+    run(args)
+
+
 def _cmd_cues_dispatch(args: Namespace) -> None:
     """4.2.30 W3-8: cues that bring memories back (cli/cues_cmd.py)."""
     from superlocalmemory.cli.cues_cmd import run
@@ -837,6 +843,7 @@ def dispatch(args: Namespace) -> None:
         "why": _cmd_why_dispatch,
         "signing": _cmd_signing_dispatch,
         "consent": _cmd_consent_dispatch,
+        "answer-check": _cmd_answer_check_dispatch,
         "measurement": _cmd_measurement_dispatch,
         "cues": _cmd_cues_dispatch,
         "outcome": _cmd_outcome_dispatch,
@@ -3201,6 +3208,7 @@ _COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         # that test exists to prevent.
         ("gdpr", "Subject rights: status, export, erase, verify"),
         ("consent", "What may leave this computer: list, give (at a terminal), withdraw"),
+        ("answer-check", "Use your own answer-check endpoint instead of Jev: show, endpoint, test"),
         ("backup", "Cloud backup encryption: recovery key, decrypt a download"),
     ]),
     ("Run SLM (daemon & dashboard)", [
