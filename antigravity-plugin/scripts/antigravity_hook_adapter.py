@@ -199,6 +199,54 @@ def already_past_first_turn(data):
     return False
 
 
+# Antigravity ignores a systemMessage returned from PreToolUse but does accept
+# injectSteps from PreInvocation. So the pre-tool reminder is parked in a file
+# beside the conversation's marker and handed over at that conversation's next
+# invocation, exactly once.
+CUE_LIMIT = 4000
+
+
+def cue_path(marker):
+    return marker.with_name(marker.name + ".cue") if marker else None
+
+
+def stash_cue(marker, text):
+    """Park the reminder for the next invocation; with no marker or on any error, drop it."""
+    path = cue_path(marker)
+    if path is None or not text:
+        return
+    tmp = path.with_name(path.name + ".tmp" + str(os.getpid()))
+    try:
+        tmp.write_text(text[:CUE_LIMIT], encoding="utf-8")
+        os.replace(str(tmp), str(path))
+    except OSError:
+        try:
+            tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def take_cue(marker):
+    """Read and remove the parked reminder. Renaming first lets only one caller win it."""
+    path = cue_path(marker)
+    if path is None:
+        return ""
+    taken = path.with_name(path.name + ".read" + str(os.getpid()))
+    try:
+        os.replace(str(path), str(taken))
+    except OSError:
+        return ""
+    try:
+        return taken.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+    finally:
+        try:
+            taken.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def main():
     event = sys.argv[1] if len(sys.argv) == 2 else ""
     data = payload()
@@ -214,15 +262,18 @@ def main():
             enriched["cwd"] = cwd
 
         if (marker and marker.exists()) or already_past_first_turn(data):
+            parked = take_cue(marker)
+            recalled = ""
             prompt = extract_user_prompt(data)
             if len(prompt) >= 8:
                 recalled = extract_context(
                     slm("auto_recall", {"prompt": prompt, "session_id": session_id, "cwd": cwd}, timeout=4)
                 )
-                if recalled:
-                    print(json.dumps({"injectSteps": [{"systemMessage": {"systemMessage": recalled}}]}))
-                    return
-            print(json.dumps({"injectSteps": []}))
+            message = "\n\n".join(part for part in (parked, recalled) if part)
+            print(json.dumps(
+                {"injectSteps": [{"systemMessage": {"systemMessage": message}}]}
+                if message else {"injectSteps": []}
+            ))
             return
 
         claim, acquired = claim_init_lock(marker)
@@ -282,11 +333,9 @@ def main():
             cue_ctx = extract_context(slm("cue", hook_payload, timeout=2.0, deadline=deadline))
             if cue_ctx:
                 parts.append(cue_ctx)
-        combined = "\n\n".join(parts)
-        if combined:
-            print(json.dumps({"decision": "allow", "systemMessage": combined}))
-        else:
-            print(json.dumps({"decision": "allow"}))
+        # PreToolUse cannot show text to the agent, so park it for the next PreInvocation.
+        stash_cue(lifecycle_marker(data), "\n\n".join(parts))
+        print(json.dumps({"decision": "allow"}))
 
     elif event == "post-tool":
         tool_call = data.get("toolCall") if isinstance(data.get("toolCall"), dict) else {}
