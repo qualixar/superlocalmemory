@@ -110,6 +110,50 @@ def live_signature(config: Any, db: Any) -> tuple[str | None, dict | None]:
     return (f"{seen[0]}::{seen[1]}", None) if seen else (None, None)
 
 
+def store_dimension(db: Any) -> int | None:
+    """The width of the vectors this store holds, or None when it records none.
+
+    The live space record first (its config's ``dimension``, else the
+    ``::<dim>`` end of its signature), then the width most stored vectors were
+    made with. Reads only; needs no config and no embedder.
+    """
+    rows = _rows(db, "SELECT live_signature, live_config FROM embedding_space WHERE id = 1")
+    if rows:
+        signature, raw_config = rows[0][0], rows[0][1]
+        try:
+            dimension = int((json.loads(raw_config) if raw_config else {}).get("dimension") or 0)
+        except (TypeError, ValueError, AttributeError):
+            dimension = 0
+        if dimension <= 0:
+            tail = str(signature or "").rpartition("::")[2]
+            dimension = int(tail) if tail.isdigit() else 0
+        if dimension > 0:
+            return dimension
+    seen = _vectors_model(db)
+    return seen[1] if seen is not None and seen[1] > 0 else None
+
+
+def bind_expected_dimension_from_store(db: Any) -> int | None:
+    """Tell the vector decoder the store's width as soon as the store is open.
+
+    Issue #361: only FULL engines bound the width, and only once their heavy
+    layer started, so a LIGHT engine (the MCP server, the CLI) or anything that
+    read vectors first logged every 1024-wide vector of a correct 1024-wide
+    store as a truncated write. Never raises: an unreadable record leaves the
+    decoder unbound, which only quietens the length check.
+    """
+    try:
+        dimension = store_dimension(db)
+    except Exception as exc:  # the decoder stays unbound, nothing else changes
+        logger.debug("store vector width not read: %s", exc)
+        return None
+    if dimension:
+        from superlocalmemory.storage.embedding_codec import set_expected_dimension
+
+        set_expected_dimension(dimension)
+    return dimension
+
+
 def bind_live_space(config: Any, db: Any) -> None:
     """Point ``config.embedding`` at the live space before any embedder is built."""
     try:
@@ -172,5 +216,5 @@ def _bind_live_space(config: Any, db: Any) -> None:
         logger.debug("pending embedder notice not delivered: %s", exc)
 
 
-__all__ = ["PENDING_ATTR", "bind_live_space", "live_signature", "offer_embedder",
-           "take_preset_embedder"]
+__all__ = ["PENDING_ATTR", "bind_expected_dimension_from_store", "bind_live_space",
+           "live_signature", "offer_embedder", "store_dimension", "take_preset_embedder"]
