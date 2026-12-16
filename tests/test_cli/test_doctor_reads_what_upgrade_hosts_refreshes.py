@@ -137,3 +137,63 @@ def test_slm_doctor_warns_before_and_passes_after(home, monkeypatch, tmp_path) -
     after = _plugin_row(monkeypatch)
     assert after["status"] == "PASS", after
     assert STALE in after["detail"]  # named as a note, not counted
+
+
+# 4.2.39: when the Codex plugin supplies the skills, doctor talks about the plugin, not skill copies.
+
+def _enable_codex_plugin(home: Path) -> None:
+    (home / ".codex").mkdir(parents=True, exist_ok=True)
+    (home / ".codex" / "config.toml").write_text(
+        '[plugins."superlocalmemory-codex@qualixar"]\nenabled = true\n', encoding="utf-8")
+
+
+def test_an_old_plugin_is_named_with_its_own_command_when_it_supplies_the_skills(home) -> None:
+    _enable_codex_plugin(home)
+    _stale_plugin_cache(home)
+    _refresh(home)
+    note = doctor_hosts.codex_cache_note(doctor_hosts.installed_plugin_versions(), home)
+
+    assert STALE in note and _package_version() in note
+    assert "codex plugin marketplace upgrade qualixar" in note
+    assert "~/.agents/skills" not in note  # no copies exist to talk about
+
+
+def test_no_note_when_the_enabled_plugin_is_current(home) -> None:
+    _enable_codex_plugin(home)
+    _stale_plugin_cache(home, _package_version())
+    _refresh(home)
+
+    assert doctor_hosts.codex_cache_note(doctor_hosts.installed_plugin_versions(), home) == ""
+
+
+def test_the_cache_note_still_speaks_without_the_plugin_entry(home) -> None:
+    _stale_plugin_cache(home)
+    _refresh(home)
+    found = doctor_hosts.installed_plugin_versions()
+
+    note = doctor_hosts.codex_cache_note(found, home)
+    assert "~/.agents/skills" in note
+
+
+def test_the_upgrade_with_the_plugin_leaves_no_skill_copies_for_doctor_to_judge(home) -> None:
+    _enable_codex_plugin(home)
+    _stale_plugin_cache(home)
+
+    result = _refresh(home)
+
+    assert result["status"] == "updated", result
+    assert not (home / ".agents").exists()
+    assert codex_assets.status_assets(home=home)["installed"] is True
+
+
+def test_slm_doctor_row_has_no_skill_copy_note_with_the_plugin(home, monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("SLM_DATA_DIR", str(tmp_path / "data"))
+    _enable_codex_plugin(home)
+    _stale_plugin_cache(home)
+    _refresh(home)
+
+    row = _plugin_row(monkeypatch)
+
+    assert row["status"] == "PASS", row
+    assert "~/.agents/skills" not in row["detail"]
+    assert "does not refresh" not in row["detail"]

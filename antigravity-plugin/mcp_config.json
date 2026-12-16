@@ -7,7 +7,10 @@
       ],
       "env": {
         "SLM_AGENT_ID": "antigravity"
-      }
+      },
+      "disabledTools": [
+        "observe_bounded_loop_evidence"
+      ]
     }
   }
 }

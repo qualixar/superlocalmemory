@@ -16,6 +16,7 @@ Verifies all 6 v4.2.34->v4.2.35 parity fixes:
 from __future__ import annotations
 
 import json
+import os
 import platform
 import uuid
 from pathlib import Path
@@ -104,24 +105,165 @@ def test_pre_invocation_fires_once_survives_stop_and_runs_auto_recall_on_turn_2(
     assert "ARGS:hook mandate" not in ctx3
 
 
-def test_pre_tool_returns_before_web_and_cue_context(tmp_path):
-    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
-    env = _env(tmp_path)
-    r = run(
+def _pre_tool(env, conv, tool="search_web", query="superlocalmemory cache"):
+    return run(
         ["python3", str(ADAPTER), "pre-tool"],
         env,
         stdin=json.dumps({
-            "conversationId": "conv-web-1",
+            "conversationId": conv,
             "cwd": "/repo",
-            "toolCall": {"name": "search_web", "args": {"query": "superlocalmemory cache"}},
+            "toolCall": {"name": tool, "args": {"query": query}},
         }),
     )
+
+
+def _pre_invocation(env, conv, *, turn=2, prompt=None):
+    data = {"conversationId": conv, "workspacePaths": ["/repo"], "invocationNum": turn}
+    if prompt:
+        data["prompt"] = prompt
+    return run(["python3", str(ADAPTER), "pre-invocation"], env, stdin=json.dumps(data))
+
+
+def _injected(result):
+    """The single injected message text, or None when nothing was injected."""
+    steps = json.loads(result.stdout)["injectSteps"]
+    if not steps:
+        return None
+    assert len(steps) == 1
+    return steps[0]["systemMessage"]["systemMessage"]
+
+
+def _cue_files(tmp_path):
+    folder = tmp_path / "slm-data" / ".agy_session_markers"
+    return sorted(folder.glob("*.cue")) if folder.exists() else []
+
+
+def test_pre_tool_hands_the_reminder_to_the_next_invocation_not_to_systemMessage(tmp_path):
+    """Antigravity ignores systemMessage from PreToolUse, so the text waits in a file."""
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+
+    r = _pre_tool(env, "conv-web-1")
+
     assert r.returncode == 0
-    out = json.loads(r.stdout)
-    assert out["decision"] == "allow"
-    assert "ARGS:hook before_web" in out["systemMessage"]
-    assert "ARGS:hook cue" in out["systemMessage"]
-    assert '"session_id": "conv-web-1"' in out["systemMessage"]
+    assert json.loads(r.stdout) == {"decision": "allow"}
+    cues = _cue_files(tmp_path)
+    assert len(cues) == 1
+    text = cues[0].read_text(encoding="utf-8")
+    assert "ARGS:hook before_web" in text and "ARGS:hook cue" in text
+    assert '"session_id": "conv-web-1"' in text
+    assert not list(cues[0].parent.glob("*.tmp*")), "no temp file is left behind"
+
+
+def test_the_reminder_reaches_the_agent_exactly_once(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    _pre_tool(env, "conv-once")
+
+    first = _injected(_pre_invocation(env, "conv-once"))
+    second = _injected(_pre_invocation(env, "conv-once"))
+
+    assert first is not None
+    assert "ARGS:hook before_web" in first and "ARGS:hook cue" in first
+    assert first.count("ARGS:hook before_web") == 1
+    assert second is None
+    assert _cue_files(tmp_path) == []
+
+
+def test_the_reminder_comes_before_recalled_text_in_one_message(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    _pre_tool(env, "conv-both")
+
+    r = _pre_invocation(env, "conv-both", prompt="How did we configure the SQLite cache hook?")
+
+    text = _injected(r)
+    assert "ARGS:hook cue" in text and "ARGS:hook auto_recall" in text
+    assert text.index("ARGS:hook cue") < text.index("ARGS:hook auto_recall")
+    assert len(json.loads(r.stdout)["injectSteps"]) == 1
+
+
+def test_two_conversations_do_not_mix_their_reminders(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    _pre_tool(env, "conv-alpha", query="alpha topic")
+    _pre_tool(env, "conv-beta", query="beta topic")
+
+    beta = _injected(_pre_invocation(env, "conv-beta"))
+    alpha = _injected(_pre_invocation(env, "conv-alpha"))
+
+    assert "beta topic" in beta and "alpha topic" not in beta
+    assert "alpha topic" in alpha and "beta topic" not in alpha
+    assert _cue_files(tmp_path) == []
+
+
+def test_an_invocation_with_no_reminder_and_no_prompt_injects_nothing(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+
+    r = _pre_invocation(_env(tmp_path), "conv-quiet")
+
+    assert json.loads(r.stdout) == {"injectSteps": []}
+
+
+def test_a_long_reminder_is_cut_to_4000_characters(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    _pre_tool(env, "conv-long", query="x" * 6000)
+
+    cue = _cue_files(tmp_path)[0].read_text(encoding="utf-8")
+    assert len(cue) == 4000
+    assert len(_injected(_pre_invocation(env, "conv-long"))) == 4000
+
+
+def test_with_no_conversation_id_the_reminder_is_dropped(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+
+    r = run(
+        ["python3", str(ADAPTER), "pre-tool"],
+        env,
+        stdin=json.dumps({"cwd": "/repo", "toolCall": {"name": "search_web", "args": {"query": "q"}}}),
+    )
+
+    assert r.returncode == 0 and json.loads(r.stdout) == {"decision": "allow"}
+    assert _cue_files(tmp_path) == []
+    assert not (tmp_path / "slm-data" / ".agy_session_markers").exists() or not any(
+        (tmp_path / "slm-data" / ".agy_session_markers").iterdir())
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0,
+                    reason="root ignores directory permissions")
+def test_an_unwritable_marker_folder_drops_the_reminder_without_failing(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    folder = tmp_path / "slm-data" / ".agy_session_markers"
+    folder.mkdir(parents=True)
+    folder.chmod(0o500)
+    try:
+        r = _pre_tool(env, "conv-locked")
+    finally:
+        folder.chmod(0o700)
+
+    assert r.returncode == 0
+    assert json.loads(r.stdout) == {"decision": "allow"}
+    assert list(folder.iterdir()) == []
+
+
+def test_a_reminder_from_a_tool_that_needs_none_writes_nothing(tmp_path):
+    """A tool outside the cue set (and not a web tool) produces no text, so no file."""
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+
+    r = _pre_tool(env, "conv-none", tool="invoke_subagent")
+
+    assert json.loads(r.stdout) == {"decision": "allow"}
+    assert _cue_files(tmp_path) == []
+
+
+def test_the_generated_adapter_never_returns_systemMessage_from_pre_tool():
+    source = ADAPTER.read_text(encoding="utf-8")
+    pre_tool = source[source.index('elif event == "pre-tool"'):source.index('elif event == "post-tool"')]
+    assert "systemMessage" not in pre_tool
 
 
 def test_post_tool_forwards_session_id_and_normalized_antigravity_2_tool_names(tmp_path):
@@ -176,3 +318,23 @@ def test_root_hooks_json_matches_antigravity_2_and_legacy_tools():
         "invoke_subagent", "view_file", "write_to_file", "replace_file_content",
     ):
         assert tool in post_matcher
+
+
+def test_every_tool_the_full_profile_offers_fits_antigravitys_64_character_limit():
+    """Antigravity rejects a tool whose full name is over 64 characters; the one that
+    is (observe_bounded_loop_evidence, 67) is switched off in mcp_config.json."""
+    from superlocalmemory.mcp.profiles import _PROFILE_DEFINITIONS
+
+    config = json.loads((ANTIGRAVITY / "mcp_config.json").read_text(encoding="utf-8"))
+    server = config["mcpServers"]["superlocalmemory"]
+    disabled = set(server.get("disabledTools", []))
+    prefix = "mcp_superlocalmemory_superlocalmemory_"
+
+    assert "observe_bounded_loop_evidence" in disabled
+    assert len(prefix + "observe_bounded_loop_evidence") == 67
+    assert disabled <= _PROFILE_DEFINITIONS["full"]
+    too_long = [t for t in _PROFILE_DEFINITIONS["full"] - disabled if len(prefix + t) > 64]
+    assert too_long == []
+    # The server and its tool names are not renamed to get there.
+    assert list(config["mcpServers"]) == ["superlocalmemory"]
+    assert (ANTIGRAVITY / "scripts" / "antigravity_hook_adapter.py").exists()

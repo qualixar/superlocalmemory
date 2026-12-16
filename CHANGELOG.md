@@ -5,6 +5,15 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.39] — Fewer doubled skills in Codex, Antigravity reminders that arrive
+
+### Fixed
+
+- **`slm upgrade-hosts` no longer copies skills the Codex plugin already supplies.** When the SuperLocalMemory plugin is enabled in `~/.codex/config.toml`, the Codex refresh (and `slm codex install`) writes the subagent files and hooks as before but leaves `~/.agents/skills` alone, so Codex stops listing every skill twice. The answer says the skills come from the plugin and that none were written. Copies from an earlier install are not removed. `slm codex status` and `slm doctor` no longer complain about missing or older skill copies when the plugin supplies them. If the plugin itself is older than the package, `slm doctor` says so and gives the Codex command that updates it.
+- **Antigravity no longer offers a tool it always rejects.** `observe_bounded_loop_evidence` becomes a 67-character name in Antigravity, which allows 64, so every call failed. The Antigravity plugin now switches that one tool off (`disabledTools` in its `mcp_config.json`); every other tool in the default set fits.
+- **Antigravity now gets the reminders SuperLocalMemory prepares before a tool runs.** Antigravity ignores a message returned from a pre-tool hook, so those reminders never reached the agent. The plugin now holds the text and hands it over, once, at the start of that conversation's next turn, ahead of any recalled memories. If it cannot be stored, the reminder is dropped and the tool call goes ahead.
+- **Antigravity no longer starts a second SuperLocalMemory server when the plugin is installed** (the change that went in just before this release).
+
 ## [4.2.38] — Each app keeps its own profile
 
 ### Changed

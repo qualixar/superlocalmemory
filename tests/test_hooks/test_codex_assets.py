@@ -198,3 +198,150 @@ def test_the_wheel_ships_every_skill_the_codex_installer_installs() -> None:
     assert set(codex_assets.SKILLS) <= shipped
     for skill in codex_assets.SKILLS:
         assert data[prefix + skill] == [f"plugin-src/skills/{skill}/SKILL.md"]
+
+
+# ---------------------------------------------------------------------------
+# 4.2.39: skills the Codex plugin already supplies are not copied a second time
+# ---------------------------------------------------------------------------
+
+PLUGIN_ON = '[plugins."superlocalmemory-codex@qualixar"]\nenabled = true\n'
+
+
+def _codex_config(home: Path, text: str) -> None:
+    (home / ".codex").mkdir(parents=True, exist_ok=True)
+    (home / ".codex" / "config.toml").write_text(text, encoding="utf-8")
+
+
+def _agents_skills_files(home: Path) -> list[Path]:
+    root = home / ".agents"
+    return sorted(root.rglob("*")) if root.exists() else []
+
+
+def test_plugin_present_reads_the_enabled_plugin_entry(tmp_path):
+    _codex_config(tmp_path, PLUGIN_ON)
+    assert codex_assets.codex_plugin_present(tmp_path) is True
+
+
+def test_plugin_present_when_enabled_is_not_written(tmp_path):
+    _codex_config(tmp_path, '[plugins."superlocalmemory-codex@qualixar"]\n')
+    assert codex_assets.codex_plugin_present(tmp_path) is True
+
+
+def test_plugin_present_is_false_when_disabled(tmp_path):
+    _codex_config(tmp_path, '[plugins."superlocalmemory-codex@qualixar"]\nenabled = false\n')
+    assert codex_assets.codex_plugin_present(tmp_path) is False
+
+
+def test_plugin_present_is_false_without_a_config(tmp_path):
+    assert codex_assets.codex_plugin_present(tmp_path) is False
+
+
+def test_plugin_present_is_false_for_a_broken_config(tmp_path):
+    _codex_config(tmp_path, '[plugins."superlocalmemory-codex@qualixar"\nenabled = = true\n')
+    assert codex_assets.codex_plugin_present(tmp_path) is False
+
+
+def test_plugin_present_ignores_other_plugins(tmp_path):
+    _codex_config(tmp_path, '[plugins."other-plugin@qualixar"]\nenabled = true\n'
+                            '[plugins."superlocalmemory@qualixar"]\nenabled = true\n')
+    assert codex_assets.codex_plugin_present(tmp_path) is False
+
+
+def test_plugin_present_is_false_when_plugins_is_not_a_table(tmp_path):
+    _codex_config(tmp_path, 'plugins = "none"\n')
+    assert codex_assets.codex_plugin_present(tmp_path) is False
+
+
+def test_enabled_plugin_means_no_skill_copy_is_written(tmp_path):
+    _codex_config(tmp_path, PLUGIN_ON)
+
+    result = codex_assets.install_assets(home=tmp_path)
+
+    assert result["success"] is True
+    assert result["skills_written"] == []
+    assert result["skills_from_plugin"] is True
+    assert not (tmp_path / ".agents").exists()
+    # Agent files behave as before.
+    assert len(result["agents_written"]) == len(codex_assets.AGENTS)
+    assert (tmp_path / ".codex" / "agents" / "slm-memory-advisor.toml").exists()
+    assert codex_assets.read_version_stamp(tmp_path)
+
+
+def test_enabled_plugin_leaves_existing_skill_copies_alone(tmp_path):
+    _codex_config(tmp_path, PLUGIN_ON)
+    old = tmp_path / ".agents" / "skills" / "slm-recall" / "SKILL.md"
+    old.parent.mkdir(parents=True)
+    old.write_text("# an older copy\n", encoding="utf-8")
+
+    codex_assets.install_assets(home=tmp_path)
+
+    assert old.read_text(encoding="utf-8") == "# an older copy\n"
+    assert [p for p in _agents_skills_files(tmp_path) if p.is_file()] == [old]
+
+
+def test_disabled_plugin_behaves_as_before(tmp_path):
+    _codex_config(tmp_path, '[plugins."superlocalmemory-codex@qualixar"]\nenabled = false\n')
+
+    result = codex_assets.install_assets(home=tmp_path)
+
+    assert result["skills_from_plugin"] is False
+    assert len(result["skills_written"]) == len(codex_assets.SKILLS)
+    assert (tmp_path / ".agents" / "skills" / "slm-recall" / "SKILL.md").exists()
+
+
+def test_no_config_behaves_as_before_and_says_so(tmp_path):
+    result = codex_assets.install_assets(home=tmp_path)
+
+    assert result["skills_from_plugin"] is False
+    assert len(result["skills_written"]) == len(codex_assets.SKILLS)
+
+
+def test_broken_config_behaves_as_before(tmp_path):
+    _codex_config(tmp_path, "[plugins\n")
+
+    result = codex_assets.install_assets(home=tmp_path)
+
+    assert result["skills_from_plugin"] is False
+    assert len(result["skills_written"]) == len(codex_assets.SKILLS)
+
+
+def test_dry_run_with_the_plugin_names_no_skill_and_writes_nothing(tmp_path):
+    _codex_config(tmp_path, PLUGIN_ON)
+
+    result = codex_assets.install_assets(home=tmp_path, dry_run=True)
+
+    assert result["dry_run"] is True
+    assert result["skills_written"] == []
+    assert result["skills_from_plugin"] is True
+    assert not (tmp_path / ".agents").exists()
+    assert not (tmp_path / ".codex" / "agents").exists()
+
+
+def test_status_counts_the_plugin_as_the_skill_source(tmp_path):
+    _codex_config(tmp_path, PLUGIN_ON)
+    codex_assets.install_assets(home=tmp_path)
+
+    status = codex_assets.status_assets(home=tmp_path)
+
+    assert status["skills_from_plugin"] is True
+    assert status["installed"] is True
+
+
+def test_status_without_the_plugin_still_needs_the_skill_copies(tmp_path):
+    codex_assets.install_assets(home=tmp_path)
+    (tmp_path / ".agents" / "skills" / "slm-recall" / "SKILL.md").unlink()
+
+    status = codex_assets.status_assets(home=tmp_path)
+
+    assert status["skills_from_plugin"] is False
+    assert status["installed"] is False
+
+
+def test_shared_skills_and_removal_are_untouched_by_the_plugin(tmp_path):
+    _codex_config(tmp_path, PLUGIN_ON)
+
+    written = codex_assets.install_shared_skills(home=tmp_path)
+
+    assert len(written) == len(codex_assets.SKILLS)
+    removed = codex_assets.remove_assets(home=tmp_path)
+    assert len(removed["removed"]) >= len(codex_assets.SKILLS)

@@ -21,7 +21,8 @@ def test_antigravity_connect_writes_mcp_when_plugin_not_installed(tmp_path: Path
 def test_antigravity_connect_skips_and_disables_legacy_when_plugin_installed(tmp_path: Path) -> None:
     plugin_mcp = tmp_path / ".gemini" / "config" / "plugins" / "superlocalmemory" / "mcp_config.json"
     plugin_mcp.parent.mkdir(parents=True, exist_ok=True)
-    plugin_mcp.write_text(json.dumps({"mcpServers": {"superlocalmemory": {"command": "slm", "args": ["mcp"]}}}), encoding="utf-8")
+    servers = {"mcpServers": {"superlocalmemory": {"command": "slm", "args": ["mcp"]}}}
+    plugin_mcp.write_text(json.dumps(servers), encoding="utf-8")
 
     manual_cfg = tmp_path / ".gemini" / "config" / "mcp_config.json"
     manual_cfg.parent.mkdir(parents=True, exist_ok=True)

@@ -5254,8 +5254,10 @@ def cmd_codex(args: Namespace) -> None:
     if action == "install":
         assets, hooks = install_assets(dry_run=dry_run), install_hooks(dry_run=dry_run)
         if assets.get("success") and hooks.get("success"):
+            skills = ("skills from the Codex plugin" if assets.get("skills_from_plugin")
+                      else f"{len(SKILLS)} skills")
             print(f"SLM Codex add-ons {'would be installed' if dry_run else 'installed'}: "
-                  f"{len(SKILLS)} skills, {len(AGENTS)} subagents, 4 lifecycle hooks.")
+                  f"{skills}, {len(AGENTS)} subagents, 4 lifecycle hooks.")
             print("MCP wiring remains explicit: run `slm connect codex` if it is not already configured.")
             print("Review and trust newly installed hooks in Codex with /hooks.")
         else:
@@ -5270,7 +5272,9 @@ def cmd_codex(args: Namespace) -> None:
         return
     assets, hooks = status_assets(), check_status()
     print(f"SLM Codex add-ons: {'INSTALLED' if assets['installed'] and hooks['installed'] else 'NOT INSTALLED'}")
-    print(f"  Skills: {len(assets['skills'])}/{len(SKILLS)}; subagents: {len(assets['agents'])}/{len(AGENTS)}")
+    skills = ("supplied by the Codex plugin" if assets.get("skills_from_plugin")
+              else f"{len(assets['skills'])}/{len(SKILLS)}")
+    print(f"  Skills: {skills}; subagents: {len(assets['agents'])}/{len(AGENTS)}")
     print(f"  Hooks: {', '.join(hooks.get('hook_types', [])) or 'none'}")
 
 
