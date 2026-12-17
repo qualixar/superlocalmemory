@@ -24,9 +24,15 @@ Design invariants:
 
 from __future__ import annotations
 
+import hashlib
 import math
+import os
+import sqlite3
+import time
+from collections import deque
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from superlocalmemory.retrieval.answer_check_status import (
@@ -46,6 +52,33 @@ from superlocalmemory.retrieval.sufficiency import (
 CASCADE_MODES = ("shadow", "active")
 DEFAULT_UNCERTAIN_LOW = 0.25
 DEFAULT_UNCERTAIN_HIGH = 0.75
+SHADOW_LOG_MAXLEN = 1000
+SHADOW_RETENTION_DAYS = 30
+CALIBRATION_MIN_LABELS = 59
+CALIBRATION_MIN_LCB = 0.95
+_CLASSIFICATION_RANK: dict[str, int] = {
+    "public": 0,
+    "internal-minimized": 1,
+    "restricted": 2,
+}
+
+
+def clamp_cascade_classification(
+    requested: str | None,
+    floor: str = "restricted",
+    *,
+    allow_downgrade: bool = False,
+) -> tuple[str, bool]:
+    """Clamp requested classification to never drop below `floor` unless explicitly allowed (F-005)."""
+    fl = str(floor or "restricted").strip().lower()
+    if fl not in _CLASSIFICATION_RANK:
+        fl = "restricted"
+    req = str(requested or fl).strip().lower()
+    if req not in _CLASSIFICATION_RANK:
+        req = fl
+    if not allow_downgrade and _CLASSIFICATION_RANK[req] < _CLASSIFICATION_RANK[fl]:
+        return fl, True
+    return req, False
 
 
 @dataclass(frozen=True)
@@ -63,6 +96,176 @@ class ShadowCascadeRecord:
     disagreed: bool
     shadow_only: bool
     reason: str
+    cost_nano_usd: int = 0
+    query_sha256: str = ""
+
+
+class CascadeShadowStore:
+    """Persistent SQLite shadow log for Laya -> GD2 cascade calibration (F-029).
+
+    Stores ONLY hashed queries and numeric confidences/disagreement flags — zero
+    memory text — with 30-day retention and human disagreement labels that derive
+    `calibration_ready = (n >= 59 and CP_LCB >= 0.95)`.
+    """
+
+    def __init__(self, db_path: Path | str) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._init_schema()
+        try:
+            os.chmod(self.db_path, 0o600)
+        except OSError:
+            pass
+
+    def _connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(str(self.db_path), timeout=2.0)
+        conn.row_factory = sqlite3.Row
+        return conn
+
+    def _init_schema(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS cascade_shadow_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts REAL NOT NULL,
+                    classification TEXT NOT NULL,
+                    laya_conf REAL,
+                    gd2_conf REAL,
+                    laya_insufficient INTEGER,
+                    gd2_insufficient INTEGER,
+                    disagreed INTEGER NOT NULL,
+                    escalated INTEGER NOT NULL,
+                    reason TEXT NOT NULL,
+                    cost_nano_usd INTEGER NOT NULL DEFAULT 0,
+                    query_sha256 TEXT NOT NULL,
+                    human_label TEXT,
+                    labeled_at REAL
+                )
+                """
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cascade_shadow_ts ON cascade_shadow_log(ts)"
+            )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_cascade_shadow_disagreed "
+                "ON cascade_shadow_log(disagreed, human_label)"
+            )
+
+    def record(
+        self,
+        rec: ShadowCascadeRecord,
+        *,
+        now: float | None = None,
+    ) -> int:
+        ts = float(now if now is not None else time.time())
+        cutoff = ts - (SHADOW_RETENTION_DAYS * 86400.0)
+        qsha = rec.query_sha256 or hashlib.sha256(
+            rec.query_preview.encode("utf-8", errors="replace")
+        ).hexdigest()
+        with self._connect() as conn:
+            conn.execute("DELETE FROM cascade_shadow_log WHERE ts < ?", (cutoff,))
+            cur = conn.execute(
+                """
+                INSERT INTO cascade_shadow_log (
+                    ts, classification, laya_conf, gd2_conf,
+                    laya_insufficient, gd2_insufficient,
+                    disagreed, escalated, reason, cost_nano_usd, query_sha256
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    ts,
+                    rec.data_classification,
+                    rec.laya_confidence,
+                    rec.gd2_confidence,
+                    None if rec.laya_insufficient is None else int(rec.laya_insufficient),
+                    None if rec.gd2_insufficient is None else int(rec.gd2_insufficient),
+                    int(bool(rec.disagreed)),
+                    int(bool(rec.escalated_to_gd2)),
+                    rec.reason,
+                    int(rec.cost_nano_usd),
+                    qsha,
+                ),
+            )
+            return int(cur.lastrowid or 0)
+
+    def label_disagreement(self, row_id: int, winner: str) -> dict[str, Any]:
+        norm = str(winner or "").strip().lower()
+        if norm not in ("laya", "gd2", "neither"):
+            raise ValueError(f"Invalid winner {winner!r}; expected 'laya', 'gd2', or 'neither'.")
+        ts = time.time()
+        with self._connect() as conn:
+            cur = conn.execute(
+                "UPDATE cascade_shadow_log SET human_label = ?, labeled_at = ? WHERE id = ?",
+                (norm, ts, int(row_id)),
+            )
+            if cur.rowcount == 0:
+                raise KeyError(f"Shadow record {row_id} not found")
+        return self.stats()
+
+    def list_unlabeled_disagreements(self, limit: int = 50) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, ts, classification, laya_conf, gd2_conf,
+                       laya_insufficient, gd2_insufficient, reason, query_sha256
+                FROM cascade_shadow_log
+                WHERE disagreed = 1 AND human_label IS NULL
+                ORDER BY ts DESC
+                LIMIT ?
+                """,
+                (max(1, min(int(limit), 500)),),
+            ).fetchall()
+        return [
+            {
+                "id": int(r["id"]),
+                "ts": float(r["ts"]),
+                "classification": str(r["classification"]),
+                "laya_conf": r["laya_conf"],
+                "gd2_conf": r["gd2_conf"],
+                "laya_insufficient": None if r["laya_insufficient"] is None else bool(r["laya_insufficient"]),
+                "gd2_insufficient": None if r["gd2_insufficient"] is None else bool(r["gd2_insufficient"]),
+                "reason": str(r["reason"]),
+                "query_sha256": str(r["query_sha256"])[:16],
+            }
+            for r in rows
+        ]
+
+    def stats(self) -> dict[str, Any]:
+        with self._connect() as conn:
+            agg = conn.execute(
+                """
+                SELECT
+                    COUNT(*) AS total,
+                    SUM(CASE WHEN escalated = 1 THEN 1 ELSE 0 END) AS escalated,
+                    SUM(CASE WHEN disagreed = 1 THEN 1 ELSE 0 END) AS disagreed,
+                    COALESCE(SUM(cost_nano_usd), 0) AS cost_nano_usd,
+                    SUM(CASE WHEN human_label IS NOT NULL THEN 1 ELSE 0 END) AS labeled_n,
+                    SUM(CASE WHEN human_label = 'gd2' THEN 1 ELSE 0 END) AS gd2_agreements
+                FROM cascade_shadow_log
+                """
+            ).fetchone()
+        total = int(agg["total"] or 0) if agg is not None else 0
+        escalated = int(agg["escalated"] or 0) if agg is not None else 0
+        disagreed = int(agg["disagreed"] or 0) if agg is not None else 0
+        cost_nano = int(agg["cost_nano_usd"] or 0) if agg is not None else 0
+        labeled_n = int(agg["labeled_n"] or 0) if agg is not None else 0
+        gd2_ok = int(agg["gd2_agreements"] or 0) if agg is not None else 0
+        lcb = clopper_pearson_lcb(gd2_ok, labeled_n, alpha=0.05) if labeled_n > 0 else 0.0
+        ready = labeled_n >= CALIBRATION_MIN_LABELS and lcb >= CALIBRATION_MIN_LCB
+        return {
+            "total": total,
+            "escalated": escalated,
+            "escalation_rate": round(escalated / total, 4) if total else 0.0,
+            "disagreements": disagreed,
+            "disagreement_rate": round(disagreed / escalated, 4) if escalated else 0.0,
+            "total_cost_usd": round(cost_nano / 1e9, 6),
+            "labeled_n": labeled_n,
+            "gd2_agreements": gd2_ok,
+            "clopper_pearson_lcb": round(lcb, 4),
+            "min_labels_required": CALIBRATION_MIN_LABELS,
+            "calibration_ready": ready,
+        }
 
 
 def _regularized_incomplete_beta(a: float, b: float, x: float) -> float:
@@ -126,11 +329,13 @@ class LayaGD2CascadeJudge:
         *,
         laya_judge: Any = None,
         shared_laya_uds: SharedLayaUDSAdapter | None = None,
-        gd2_evaluator: Callable[[str, Sequence[str]], tuple[float, ...] | None] | None = None,
+        gd2_evaluator: Callable[..., Any] | None = None,
         cascade_mode: str = "shadow",
         consent: bool = False,
         calibrated: bool = False,
         default_data_classification: str = "restricted",
+        allow_classification_downgrade: bool = False,
+        shadow_store: CascadeShadowStore | None = None,
         threshold: float = DEFAULT_THRESHOLD,
         gd2_threshold: float = DEFAULT_THRESHOLD,
         uncertain_low: float = DEFAULT_UNCERTAIN_LOW,
@@ -144,14 +349,38 @@ class LayaGD2CascadeJudge:
         self._gd2 = gd2_evaluator
         self.cascade_mode = cascade_mode
         self.consent = bool(consent)
-        self.calibrated = bool(calibrated)
+        self._explicit_calibrated = bool(calibrated)
+        self.shadow_store = shadow_store
         self.default_data_classification = default_data_classification
+        self.allow_classification_downgrade = bool(allow_classification_downgrade)
         self.threshold = float(threshold)
         self.gd2_threshold = float(gd2_threshold)
         self.uncertain_low = float(uncertain_low)
         self.uncertain_high = float(uncertain_high)
         self.top_k = int(top_k)
-        self.shadow_log: list[ShadowCascadeRecord] = []
+        self.shadow_log: deque[ShadowCascadeRecord] = deque(maxlen=SHADOW_LOG_MAXLEN)
+
+    @property
+    def calibrated(self) -> bool:
+        """Derive calibrated status from persistent shadow evidence when store is wired (F-029)."""
+        if self.shadow_store is not None:
+            try:
+                return bool(self.shadow_store.stats().get("calibration_ready", False))
+            except Exception:
+                return False
+        return self._explicit_calibrated
+
+    @calibrated.setter
+    def calibrated(self, value: bool) -> None:
+        self._explicit_calibrated = bool(value)
+
+    def _append_shadow(self, rec: ShadowCascadeRecord) -> None:
+        self.shadow_log.append(rec)
+        if self.shadow_store is not None:
+            try:
+                self.shadow_store.record(rec)
+            except Exception:
+                pass
 
     @property
     def may_egress(self) -> bool:
@@ -234,7 +463,12 @@ class LayaGD2CascadeJudge:
         if not docs:
             return JudgeOutcome(None, STATUS_UNAVAILABLE)
 
-        classification = (data_classification or self.default_data_classification).strip().lower()
+        classification, _clamped = clamp_cascade_classification(
+            data_classification,
+            self.default_data_classification,
+            allow_downgrade=self.allow_classification_downgrade,
+        )
+        qsha = hashlib.sha256(query.encode("utf-8", errors="replace")).hexdigest()
         local_verdict, capacity_abstained = self._run_local_laya(
             query, docs, data_classification=classification
         )
@@ -242,7 +476,7 @@ class LayaGD2CascadeJudge:
         # Invariant I3: restricted data NEVER escalates to cloud GD2!
         if classification == "restricted":
             if capacity_abstained:
-                self.shadow_log.append(
+                self._append_shadow(
                     ShadowCascadeRecord(
                         query_preview=query[:80],
                         data_classification=classification,
@@ -255,11 +489,12 @@ class LayaGD2CascadeJudge:
                         disagreed=False,
                         shadow_only=(self.cascade_mode == "shadow"),
                         reason="ABSTAIN_LOCAL_CAPACITY",
+                        query_sha256=qsha,
                     )
                 )
                 return JudgeOutcome(None, STATUS_UNAVAILABLE, "ABSTAIN_LOCAL_CAPACITY")
             if local_verdict is not None:
-                self.shadow_log.append(
+                self._append_shadow(
                     ShadowCascadeRecord(
                         query_preview=query[:80],
                         data_classification=classification,
@@ -272,6 +507,7 @@ class LayaGD2CascadeJudge:
                         disagreed=False,
                         shadow_only=(self.cascade_mode == "shadow"),
                         reason="RESTRICTED_LOCAL_ONLY",
+                        query_sha256=qsha,
                     )
                 )
                 return JudgeOutcome(local_verdict, STATUS_JUDGED)
@@ -287,6 +523,7 @@ class LayaGD2CascadeJudge:
         gd2_verdict: SufficiencyVerdict | None = None
         escalated = False
         reason = "LAYA_CONFIDENT_LOCAL"
+        cost_nano_usd = 0
         if needs_escalation and self.may_egress and self._gd2 is not None:
             escalated = True
             doc_texts = [d.content for d in docs]
@@ -294,6 +531,10 @@ class LayaGD2CascadeJudge:
                 gd2_probs = self._gd2(query, doc_texts, data_classification=classification)
             except TypeError:
                 gd2_probs = self._gd2(query, doc_texts)
+            last_reason = getattr(self._gd2, "last_reject_reason", "")
+            last_cost = getattr(self._gd2, "last_cost_nano_usd", 0)
+            if isinstance(last_cost, int) and last_cost > 0:
+                cost_nano_usd = last_cost
             if gd2_probs and len(gd2_probs) == len(docs):
                 gd2_verdict = SufficiencyVerdict(
                     probabilities=tuple(float(p) for p in gd2_probs),
@@ -304,6 +545,8 @@ class LayaGD2CascadeJudge:
                     document_count=len(gd2_probs),
                 )
                 reason = "GD2_SHADOW_EVALUATED" if self.cascade_mode == "shadow" else "GD2_ACTIVE_ESCALATED"
+            elif last_reason == "GD2_ITEM_INJECTION_FLAGGED":
+                reason = "GD2_ITEM_INJECTION_FLAGGED"
             else:
                 reason = "GD2_UNAVAILABLE_FALLBACK_LAYA"
         elif needs_escalation:
@@ -314,7 +557,7 @@ class LayaGD2CascadeJudge:
             and gd2_verdict is not None
             and (local_verdict.insufficient != gd2_verdict.insufficient)
         )
-        self.shadow_log.append(
+        self._append_shadow(
             ShadowCascadeRecord(
                 query_preview=query[:80],
                 data_classification=classification,
@@ -327,6 +570,8 @@ class LayaGD2CascadeJudge:
                 disagreed=disagreed,
                 shadow_only=(self.cascade_mode == "shadow"),
                 reason=reason,
+                cost_nano_usd=cost_nano_usd,
+                query_sha256=qsha,
             )
         )
 
@@ -382,28 +627,30 @@ def _run_qdecide_cli_broker(
         return None
 
 
-def _extract_verified_broker_scores(
+def _extract_verified_broker_scores_with_reason(
     res: Mapping[str, Any],
     doc_count: int,
-) -> tuple[float, ...] | None:
+) -> tuple[tuple[float, ...] | None, str]:
     """Extract genuine per-document probabilities ONLY from an uncapped, decided broker reply.
 
-    NEVER reads `raw_action`, NEVER fabricates probability evidence when the broker
-    capped, abstained, or quarantined the decision, and NEVER fabricates zero scores
-    for documents 2..N from a single collection-level probability.
+    F-027: Returns (None, 'GD2_ITEM_INJECTION_FLAGGED') if batch injection is quarantined OR
+    any item has `q_contradicted >= 0.5`.
     """
     if not isinstance(res, Mapping):
-        return None
-    if res.get("status") != "DECIDED":
-        return None
+        return None, "INVALID_RESPONSE"
+    status = str(res.get("status") or "")
+    if status == "QUARANTINE_BATCH_INJECTION":
+        return None, "GD2_ITEM_INJECTION_FLAGGED"
+    if status != "DECIDED":
+        return None, status or "NOT_DECIDED"
     if res.get("capped_by_calibration") is True:
-        return None
+        return None, "CAPPED_BY_CALIBRATION"
     # Reject quarantined or provenance-flipped responses explicitly
     if any(
         isinstance(r, str) and ("QUARANTINE" in r.upper() or "TPI" in r.upper() or "CAPPED" in r.upper())
         for r in (res.get("reasons") or ())
     ):
-        return None
+        return None, "QUARANTINED"
 
     # 1. Multi-item broker response (`decide_run(..., items=docs)` -> 1 real GD2 probability per doc)
     items = res.get("items")
@@ -411,10 +658,16 @@ def _extract_verified_broker_scores(
         per_item_probs: list[float] = []
         for item in items:
             if not isinstance(item, Mapping):
-                return None
+                return None, "INVALID_ITEM"
             ans_map = item.get("answers")
             if not isinstance(ans_map, Mapping):
-                return None
+                return None, "MISSING_ANSWERS"
+            # F-027: Check per-item injection/contradiction detector (`q_contradicted >= 0.5`)
+            for inj_key in ("q_contradicted", "q_prompt_injection", "__batch_injection"):
+                inj_entry = ans_map.get(inj_key)
+                inj_val = inj_entry.get("noul") if isinstance(inj_entry, Mapping) else inj_entry
+                if isinstance(inj_val, (int, float)) and not isinstance(inj_val, bool) and float(inj_val) >= 0.5:
+                    return None, "GD2_ITEM_INJECTION_FLAGGED"
             p_doc: float | None = None
             for key in ("q_memories_sufficient", "q_sufficient", "q_answer_sufficient"):
                 entry = ans_map.get(key)
@@ -426,26 +679,30 @@ def _extract_verified_broker_scores(
                     p_doc = float(val)
                     break
             if p_doc is None:
-                return None
+                return None, "MISSING_SUFFICIENCY_SCORE"
             per_item_probs.append(p_doc)
-        return tuple(per_item_probs)
+        return tuple(per_item_probs), ""
 
     # 2. Explicit per-document scores list
     action = str(res.get("action") or "")
     if action not in ("sufficient", "insufficient"):
-        return None
+        return None, "NON_SUFFICIENCY_ACTION"
     per_doc = res.get("document_scores")
     if isinstance(per_doc, Sequence) and not isinstance(per_doc, (str, bytes)) and len(per_doc) == doc_count:
         vals = [float(x) for x in per_doc if isinstance(x, (int, float)) and not isinstance(x, bool)]
         if len(vals) == doc_count and all(0.0 <= v <= 1.0 for v in vals):
-            return tuple(vals)
+            return tuple(vals), ""
 
     # 3. Single-item aggregate probability: ONLY valid when doc_count == 1 (never fabricate 0.0 for docs 2..N!)
     if doc_count != 1:
-        return None
+        return None, "DOC_COUNT_MISMATCH"
     q_probs = res.get("question_probs")
     if not isinstance(q_probs, Mapping) or not q_probs:
-        return None
+        return None, "MISSING_QUESTION_PROBS"
+    for inj_key in ("q_contradicted", "q_prompt_injection"):
+        inj_val = q_probs.get(inj_key)
+        if isinstance(inj_val, (int, float)) and not isinstance(inj_val, bool) and float(inj_val) >= 0.5:
+            return None, "GD2_ITEM_INJECTION_FLAGGED"
     observed_p: float | None = None
     for key in ("q_memories_sufficient", "q_sufficient", "q_answer_sufficient"):
         val = q_probs.get(key)
@@ -453,12 +710,21 @@ def _extract_verified_broker_scores(
             observed_p = float(val)
             break
     if observed_p is None:
-        return None
+        return None, "MISSING_SUFFICIENCY_SCORE"
     if action == "sufficient" and observed_p < 0.5:
-        return None
+        return None, "ACTION_PROB_MISMATCH"
     if action == "insufficient" and observed_p > 0.5:
-        return None
-    return (observed_p,)
+        return None, "ACTION_PROB_MISMATCH"
+    return (observed_p,), ""
+
+
+def _extract_verified_broker_scores(
+    res: Mapping[str, Any],
+    doc_count: int,
+) -> tuple[float, ...] | None:
+    """Extract genuine per-document probabilities ONLY from an uncapped, decided broker reply."""
+    scores, _reason = _extract_verified_broker_scores_with_reason(res, doc_count)
+    return scores
 
 
 def build_broker_gd2_evaluator(
@@ -527,9 +793,21 @@ def build_broker_gd2_evaluator(
             except Exception:
                 return None
         if res is None:
+            _evaluate.last_reject_reason = "NO_RESPONSE"  # type: ignore[attr-defined]
+            _evaluate.last_cost_nano_usd = 0  # type: ignore[attr-defined]
             return None
-        return _extract_verified_broker_scores(res, len(texts))
+        cost_usd = res.get("cost_usd")
+        _evaluate.last_cost_nano_usd = (  # type: ignore[attr-defined]
+            int(round(float(cost_usd) * 1e9))
+            if isinstance(cost_usd, (int, float)) and not isinstance(cost_usd, bool) and cost_usd >= 0
+            else 0
+        )
+        scores, reject_reason = _extract_verified_broker_scores_with_reason(res, len(texts))
+        _evaluate.last_reject_reason = reject_reason  # type: ignore[attr-defined]
+        return scores
 
+    _evaluate.last_reject_reason = ""  # type: ignore[attr-defined]
+    _evaluate.last_cost_nano_usd = 0  # type: ignore[attr-defined]
     return _evaluate
 
 
@@ -669,6 +947,7 @@ def run_shadow_calibration_178(
             cascade_mode="shadow",
             consent=True,
             calibrated=False,
+            default_data_classification="public",
             threshold=threshold,
             gd2_threshold=threshold,
             uncertain_low=uncertain_low,
@@ -717,11 +996,16 @@ def run_shadow_calibration_178(
 
 
 __all__ = [
+    "CALIBRATION_MIN_LABELS",
+    "CALIBRATION_MIN_LCB",
     "CASCADE_MODES",
+    "CascadeShadowStore",
     "LayaGD2CascadeJudge",
+    "SHADOW_LOG_MAXLEN",
     "ShadowCascadeRecord",
     "build_178_synthetic_calibration_set",
     "build_broker_gd2_evaluator",
+    "clamp_cascade_classification",
     "clopper_pearson_lcb",
     "run_shadow_calibration_178",
 ]

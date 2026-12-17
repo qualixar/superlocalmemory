@@ -222,4 +222,43 @@ def post_laya_test(request: Request):
         return base._internal_error()
 
 
+class CascadeLabelRequest(BaseModel):
+    """Human review label for a shadow cascade disagreement (F-029)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    row_id: int = Field(..., ge=1)
+    winner: str = Field(..., pattern="^(laya|gd2|neither)$")
+
+
+@router.get("/cascade/disagreements")
+def get_cascade_disagreements(request: Request, limit: int = 50):
+    try:
+        store = support.cascade_shadow_store()
+        return {
+            "items": store.list_unlabeled_disagreements(limit=limit),
+            "stats": store.stats(),
+        }
+    except Exception:
+        return base._internal_error()
+
+
+@router.post("/cascade/label")
+def post_cascade_label(request: Request, body: CascadeLabelRequest):
+    base._gate(request)
+    try:
+        store = support.cascade_shadow_store()
+        try:
+            stats = store.label_disagreement(body.row_id, body.winner)
+        except KeyError:
+            return base._error("Shadow disagreement record not found.", 404)
+        except ValueError as exc:
+            return base._error(str(exc), 400)
+        return {"ok": True, "stats": stats, "calibrated": bool(stats.get("calibration_ready", False))}
+    except HTTPException:
+        raise
+    except Exception:
+        return base._internal_error()
+
+
 __all__ = ["router"]

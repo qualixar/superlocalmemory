@@ -381,6 +381,14 @@ def forget_test(kind: str) -> None:
             logger.warning("answer_check: couldn't clear the test result")
 
 
+def cascade_shadow_store():
+    """Return the persistent CascadeShadowStore under canonical data root (F-029)."""
+    from superlocalmemory.infra.data_root import canonical_data_root
+    from superlocalmemory.retrieval.gd2_cascade import CascadeShadowStore
+
+    return CascadeShadowStore(canonical_data_root() / "cascade_shadow.db")
+
+
 def build_status(app_state: Any) -> dict[str, Any]:
     """The dashboard's view. Reads only: writes nothing, starts nothing."""
     retrieval = effective_retrieval()
@@ -402,6 +410,34 @@ def build_status(app_state: Any) -> dict[str, Any]:
             "message": execution["detail"],
         }
     job = getattr(app_state, "answer_calibration_job", None)
+    cascade_mode = str(getattr(retrieval, "sufficiency_cascade_mode", "shadow") or "shadow")
+    cascade_stats: dict[str, Any] = {
+        "total": 0,
+        "escalated": 0,
+        "escalation_rate": 0.0,
+        "disagreements": 0,
+        "disagreement_rate": 0.0,
+        "total_cost_usd": 0.0,
+        "labeled_n": 0,
+        "gd2_agreements": 0,
+        "clopper_pearson_lcb": 0.0,
+        "min_labels_required": 59,
+        "calibration_ready": False,
+    }
+    try:
+        from superlocalmemory.infra.data_root import canonical_data_root
+        shadow_db = canonical_data_root() / "cascade_shadow.db"
+        if shadow_db.is_file():
+            cascade_stats = cascade_shadow_store().stats()
+    except Exception:
+        pass
+    cascade_calibrated = bool(cascade_stats.get("calibration_ready", False))
+    if cascade_mode == "active" and not cascade_calibrated:
+        cascade_mode_label = "Active (waiting for calibration — behaves as shadow)"
+    elif cascade_mode == "active":
+        cascade_mode_label = "Active (calibrated)"
+    else:
+        cascade_mode_label = "Shadow (Laya-only responses)"
     return {
         "mode": retrieval.sufficiency_judge,
         "active": active,
@@ -422,10 +458,13 @@ def build_status(app_state: Any) -> dict[str, Any]:
             "ladder": ladder_state(provider),
         },
         "cascade": {
-            "mode": str(getattr(retrieval, "sufficiency_cascade_mode", "shadow")),
+            "mode": cascade_mode,
+            "mode_label": cascade_mode_label,
             "consent": getattr(retrieval, "sufficiency_cascade_consent", False) is True,
-            "calibrated": getattr(retrieval, "sufficiency_cascade_calibrated", False) is True,
+            "calibrated": cascade_calibrated,
+            "can_enable_active": cascade_calibrated,
             "data_classification": str(getattr(retrieval, "sufficiency_data_classification", "restricted")),
+            "shadow_stats": cascade_stats,
         },
         "apple_silicon": sufficiency.laya_supported(),
         "calibration_status": calibration_status(active, rerank["active"]),

@@ -493,9 +493,12 @@ def session_rank_judge(retrieval_config: Any, timeout_s: float) -> Any | None:
 
 def _construct_laya_gd2_cascade(retrieval_config: Any) -> Any:
     """Build shadow-by-default Laya -> GD2 cascade wired through Decision Layer broker."""
+    from superlocalmemory.infra.data_root import canonical_data_root
     from superlocalmemory.retrieval.gd2_cascade import (
+        CascadeShadowStore,
         LayaGD2CascadeJudge,
         build_broker_gd2_evaluator,
+        clamp_cascade_classification,
     )
     from superlocalmemory.retrieval.shared_laya_uds import SharedLayaUDSAdapter
 
@@ -506,10 +509,32 @@ def _construct_laya_gd2_cascade(retrieval_config: Any) -> Any:
     if cascade_mode not in ("shadow", "active"):
         cascade_mode = "shadow"
     consent = getattr(retrieval_config, "sufficiency_cascade_consent", False) is True
-    calibrated = getattr(retrieval_config, "sufficiency_cascade_calibrated", False) is True
     default_cls = str(
         getattr(retrieval_config, "sufficiency_data_classification", "restricted") or "restricted"
     ).strip().lower()
+    allow_downgrade = False
+    try:
+        from jev_auto.v2.user_policy import load_user_policy
+        dl_pol = load_user_policy()
+        if isinstance(dl_pol, dict):
+            dl_floor = str(dl_pol.get("default_data_classification", "restricted") or "restricted")
+            allow_downgrade = bool(dl_pol.get("allow_agent_classification_downgrade", False))
+            default_cls, _ = clamp_cascade_classification(
+                default_cls, dl_floor, allow_downgrade=allow_downgrade
+            )
+    except Exception:
+        pass
+    shadow_store: CascadeShadowStore | None = None
+    try:
+        shadow_store = CascadeShadowStore(canonical_data_root() / "cascade_shadow.db")
+    except Exception:
+        shadow_store = None
+    # F-029: Derive calibration strictly from persistent shadow evidence (n>=59, CP_LCB>=0.95).
+    calibrated = (
+        bool(shadow_store.stats().get("calibration_ready", False))
+        if shadow_store is not None
+        else False
+    )
     gd2_eval = (
         build_broker_gd2_evaluator(default_data_classification=default_cls)
         if consent
@@ -523,6 +548,8 @@ def _construct_laya_gd2_cascade(retrieval_config: Any) -> Any:
         consent=consent,
         calibrated=calibrated,
         default_data_classification=default_cls,
+        allow_classification_downgrade=allow_downgrade,
+        shadow_store=shadow_store,
     )
 
 

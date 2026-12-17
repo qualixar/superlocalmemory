@@ -285,6 +285,7 @@ def test_cascade_shadow_mode_never_alters_verdict_and_blocks_restricted_egress()
         cascade_mode="shadow",
         consent=True,
         calibrated=False,
+        default_data_classification="internal-minimized",
     )
     docs = [JudgeDocument(content="Mem A"), JudgeDocument(content="Mem B")]
 
@@ -311,6 +312,7 @@ def test_cascade_shadow_mode_never_alters_verdict_and_blocks_restricted_egress()
         cascade_mode="active",
         consent=True,
         calibrated=True,
+        default_data_classification="internal-minimized",
     )
     r_active = active_judge.assess("public config?", docs, data_classification="internal-minimized")
     assert r_active.verdict is not None
