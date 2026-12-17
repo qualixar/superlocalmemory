@@ -596,7 +596,7 @@ def init_sufficiency_judge(retrieval_config: Any) -> Any:
 
 
 def attach_sufficiency_judge(retrieval_engine: Any, retrieval_config: Any) -> str:
-    """Switch the engine's answer check now; returns "laya", "jev" or "off".
+    """Switch the engine's answer check now; returns "laya", "jev", "laya_gd2_cascade", or "off".
     The old judge comes off the engine and stops before the new one is built;
     the builder is looked up through this module, so the conftest guard holds."""
     from superlocalmemory.core.answer_check_reload import remember_settings

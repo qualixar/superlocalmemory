@@ -59,8 +59,8 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/v3/answer-check", tags=["answer-check"])
 
-#: The dashboard's three choices. "auto" is the starting state, not a choice.
-_MODE_PATTERN = "^(laya|jev|off)$"
+#: The dashboard's explicit choices ("laya_gd2_cascade" runs shadow by default).
+_MODE_PATTERN = "^(laya|jev|laya_gd2_cascade|off)$"
 _PROVIDER_PATTERN = "^(" + "|".join(judge_keys.PROVIDERS) + ")$"
 _APPLIABLE_MODES = (judge_selection.MODE_LAYA, judge_selection.MODE_AUTO)
 

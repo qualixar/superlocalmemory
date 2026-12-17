@@ -62,6 +62,7 @@ MODE_OFF = "off"
 MODE_AUTO = "auto"
 MODE_LAYA = "laya"
 MODE_JEV = "jev"
+MODE_LAYA_GD2_CASCADE = "laya_gd2_cascade"
 
 _JUDGE_ATTR = "_sufficiency_judge"
 #: Set on a retrieval engine when its owner closes it. A switch that arrives
@@ -490,13 +491,46 @@ def session_rank_judge(retrieval_config: Any, timeout_s: float) -> Any | None:
     return _construct_jev(provider, store, timeout_s, k)
 
 
+def _construct_laya_gd2_cascade(retrieval_config: Any) -> Any:
+    """Build shadow-by-default Laya -> GD2 cascade wired through Decision Layer broker."""
+    from superlocalmemory.retrieval.gd2_cascade import (
+        LayaGD2CascadeJudge,
+        build_broker_gd2_evaluator,
+    )
+    from superlocalmemory.retrieval.shared_laya_uds import SharedLayaUDSAdapter
+
+    plan = find_laya(retrieval_config)
+    local_laya = _construct_laya(plan) if plan is not None else None
+    shared_uds = SharedLayaUDSAdapter()
+    cascade_mode = str(getattr(retrieval_config, "sufficiency_cascade_mode", "shadow") or "shadow").strip().lower()
+    if cascade_mode not in ("shadow", "active"):
+        cascade_mode = "shadow"
+    consent = getattr(retrieval_config, "sufficiency_cascade_consent", False) is True
+    calibrated = getattr(retrieval_config, "sufficiency_cascade_calibrated", False) is True
+    default_cls = str(
+        getattr(retrieval_config, "sufficiency_data_classification", "restricted") or "restricted"
+    ).strip().lower()
+    gd2_eval = build_broker_gd2_evaluator() if consent else None
+    return LayaGD2CascadeJudge(
+        laya_judge=local_laya,
+        shared_laya_uds=shared_uds,
+        gd2_evaluator=gd2_eval,
+        cascade_mode=cascade_mode,
+        consent=consent,
+        calibrated=calibrated,
+        default_data_classification=default_cls,
+    )
+
+
 def resolve_judge_mode(retrieval_config: Any) -> str:
-    """What would run: "laya", "jev" or "off". Detects; starts nothing."""
+    """What would run: "laya", "jev", "laya_gd2_cascade", or "off". Detects; starts nothing."""
     mode = _mode(retrieval_config)
     if mode in (MODE_LAYA, MODE_AUTO):
         return MODE_LAYA if find_laya(retrieval_config) is not None else MODE_OFF
     if mode == MODE_JEV:
         return MODE_JEV if _jev_target(retrieval_config) is not None else MODE_OFF
+    if mode == MODE_LAYA_GD2_CASCADE:
+        return MODE_LAYA_GD2_CASCADE
     return MODE_OFF
 
 
@@ -510,6 +544,8 @@ def build_sufficiency_judge(retrieval_config: Any) -> Any:
         if plan is None:
             return None
         return _acquire(plan.key, lambda: _construct_laya(plan))
+    if mode == MODE_LAYA_GD2_CASCADE:
+        return _acquire(None, lambda: _construct_laya_gd2_cascade(retrieval_config))
     if mode == MODE_JEV:
         target = _jev_target(retrieval_config)
         if target is None:
@@ -519,7 +555,7 @@ def build_sufficiency_judge(retrieval_config: Any) -> Any:
         rerank_k = jev_rerank_k(retrieval_config)
         return _acquire(None, lambda: _construct_jev(target[0], target[1], timeout_s, rerank_k))
     logger.warning("Answer check off: retrieval.sufficiency_judge=%r is not one of "
-                   "off, auto, laya, jev", mode[:40])
+                   "off, auto, laya, jev, laya_gd2_cascade", mode[:40])
     return None
 
 
@@ -629,6 +665,7 @@ __all__ = [
     "MODE_AUTO",
     "MODE_JEV",
     "MODE_LAYA",
+    "MODE_LAYA_GD2_CASCADE",
     "MODE_OFF",
     "backend_of",
     "build_sufficiency_judge",

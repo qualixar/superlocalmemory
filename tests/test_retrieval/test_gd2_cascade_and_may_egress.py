@@ -318,6 +318,73 @@ def test_cascade_shadow_mode_never_alters_verdict_and_blocks_restricted_egress()
     assert r_active.verdict.insufficient is False
 
 
+def test_cross_repo_default_laya_socket_path_matches_decision_layer(monkeypatch, tmp_path):
+    from superlocalmemory.retrieval.shared_laya_uds import (
+        SHARED_LAYA_SOCKET_RELPATH,
+        default_shared_laya_socket_path,
+    )
+
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    slm_path = default_shared_laya_socket_path()
+    assert str(slm_path).endswith(SHARED_LAYA_SOCKET_RELPATH)
+    assert SHARED_LAYA_SOCKET_RELPATH == "laya-uds/laya-v2.sock"
+
+    dl_runtime = Path(__file__).resolve().parents[3] / "qualixar-jev-decision-layer-v1-staging" / "plugins" / "qualixar-jev-decision-layer" / "runtime"
+    if dl_runtime.is_dir():
+        import sys
+        if str(dl_runtime) not in sys.path:
+            sys.path.insert(0, str(dl_runtime))
+        from jev_auto.v2.laya_worker import SHARED_LAYA_SOCKET_RELPATH as DL_REL
+        assert DL_REL == SHARED_LAYA_SOCKET_RELPATH
+
+
+def test_judge_selection_wires_laya_gd2_cascade_and_records_shadow_log(monkeypatch):
+    from types import SimpleNamespace
+    from superlocalmemory.core import judge_selection
+    from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
+
+    cfg = SimpleNamespace(
+        sufficiency_judge="laya_gd2_cascade",
+        sufficiency_cascade_mode="shadow",
+        sufficiency_cascade_consent=True,
+        sufficiency_cascade_calibrated=False,
+        sufficiency_data_classification="internal-minimized",
+    )
+    assert judge_selection.resolve_judge_mode(cfg) == "laya_gd2_cascade"
+    monkeypatch.setattr(judge_selection, "find_laya", lambda _c: None)
+    judge = judge_selection.build_sufficiency_judge(cfg)
+    assert judge is not None
+    assert judge.backend == "laya_gd2_cascade"
+    assert judge.cascade_mode == "shadow"
+
+    # Verify broker evaluator calls decide_run with slm.answer-sufficiency
+    called = []
+    def _fake_dispatch(name, args, **kwargs):
+        called.append((name, args))
+        return {"action": "verify", "raw_action": "sufficient"}
+
+    ev = build_broker_gd2_evaluator(dispatch_fn=_fake_dispatch)
+    probs = ev("What port?", ["Port 8080", "Unrelated"])
+    assert probs == (0.9, 0.1)
+    assert called[0][0] == "decide_run"
+    assert called[0][1]["recipe"] == "slm.answer-sufficiency"
+
+    # Recall through cascade emits a shadow_log record
+    judge._gd2 = ev
+    judge.assess("What port?", [JudgeDocument(content="Port 8080")])
+    assert len(judge.shadow_log) == 1
+    judge_selection._stop_everywhere()
+
+
+def test_178_suite_is_honestly_labeled_scripted_routing_regression():
+    from superlocalmemory.retrieval.gd2_cascade import run_shadow_calibration_178
+
+    rep = run_shadow_calibration_178()
+    assert rep["suite_kind"] == "scripted_routing_regression"
+    assert rep["real_provider_calibration"] is False
+    assert rep["restricted_egress_count"] == 0
+
+
 def test_178_question_synthetic_shadow_calibration_suite():
     dataset = build_178_synthetic_calibration_set()
     assert len(dataset) == 178

@@ -194,7 +194,7 @@
       { border: '0', padding: '0', margin: '0 0 10px' });
     wrap.appendChild(el('legend', { text: 'Check answers' }, { fontSize: '12px', color: 'var(--fg-2)', marginBottom: '6px' }));
     if (draft.mode === 'auto') wrap.appendChild(buildAutomaticState());
-    [['laya', 'On this Mac — private (recommended)'], ['jev', 'Online with Jev'], ['off', 'Off']]
+    [['laya', 'On this Mac — private (recommended)'], ['laya_gd2_cascade', 'Laya + Gemini Decision 2 Cascade (shadow default)'], ['jev', 'Online with Jev'], ['off', 'Off']]
       .forEach(function (opt) {
         var label = el('label', null, { display: 'flex', alignItems: 'baseline', gap: '8px',
           marginBottom: '6px', fontSize: '13.5px', cursor: canManage ? 'pointer' : 'not-allowed' });

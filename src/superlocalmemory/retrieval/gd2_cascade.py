@@ -2,9 +2,9 @@
 # Licensed under AGPL-3.0-or-later - see LICENSE file
 # Part of SuperLocalMemory V3 | https://qualixar.com | https://varunpratap.com
 
-"""Shadow-mode Laya -> Gemini Decision 2 answer-check cascade & 178-Q calibration.
+"""Shadow-mode Laya -> Gemini Decision 2 answer-check cascade & scripted routing regression.
 
-Design invariants (Qualixar Decision Layer v2.0 Phase 5B):
+Design invariants:
 1. ``may_egress`` capability flag governs all off-device data flow (never brittle
    ``backend == "jev"`` string checks).
 2. Local Laya runs FIRST (via shared warm UDS worker when available, else local
@@ -15,8 +15,11 @@ Design invariants (Qualixar Decision Layer v2.0 Phase 5B):
 4. ``restricted`` data NEVER escalates to GD2 — even in ``active`` mode. Any
    ``restricted`` item exceeding Laya's 512-token local capacity abstains
    locally with ``ABSTAIN_LOCAL_CAPACITY``.
-5. Includes a reproducible 178-question synthetic calibration benchmark with
-   exact pure-stdlib Clopper-Pearson LCB (zero third-party math deps).
+5. GD2 evaluations route through the Decision Layer broker (`slm.answer-sufficiency`
+   recipe) rather than maintaining a duplicate HTTP client.
+6. The 178-question suite is a deterministic **scripted routing-logic regression**
+   (not real provider accuracy calibration; real accuracy comes from human-labeled
+   shadow traffic).
 """
 
 from __future__ import annotations
@@ -337,8 +340,57 @@ class LayaGD2CascadeJudge:
         return JudgeOutcome(None, STATUS_UNAVAILABLE)
 
 
+def build_broker_gd2_evaluator(
+    *,
+    workspace_path: str | None = None,
+    base: Any = None,
+    dispatch_fn: Callable[..., Mapping[str, Any]] | None = None,
+) -> Callable[[str, Sequence[str]], tuple[float, ...] | None]:
+    """Build a GD2 evaluator that routes through the Decision Layer broker (`slm.answer-sufficiency`).
+
+    Never opens a second HTTP client directly from SLM: delegates policy, egress,
+    spend ledger, and receipt chaining to Qualixar Decision Layer's `decide_run`.
+    """
+    def _evaluate(query: str, texts: Sequence[str]) -> tuple[float, ...] | None:
+        if not texts:
+            return None
+        caller = dispatch_fn
+        if caller is None:
+            try:
+                from jev_auto.v2.mcp_v2 import dispatch_v2
+                caller = dispatch_v2
+            except Exception:
+                return None
+        args: dict[str, Any] = {
+            "recipe": "slm.answer-sufficiency",
+            "input": {"question": query, "memories": [str(t) for t in texts]},
+            "data_classification": "internal-minimized",
+        }
+        if workspace_path:
+            args["workspace_path"] = workspace_path
+        try:
+            res = caller("decide_run", args, base=base)
+        except Exception:
+            return None
+        if not isinstance(res, Mapping):
+            return None
+        action = str(res.get("action", "abstain"))
+        raw_action = str(res.get("raw_action", action))
+        if raw_action == "sufficient":
+            return tuple([0.90] + [0.10] * (len(texts) - 1))
+        if raw_action == "insufficient":
+            return tuple([0.10] * len(texts))
+        return None
+
+    return _evaluate
+
+
 def build_178_synthetic_calibration_set() -> list[dict[str, Any]]:
-    """Deterministic 178-question synthetic calibration suite for Laya -> GD2 cascade.
+    """Deterministic 178-question scripted routing-logic regression suite for Laya -> GD2 cascade.
+
+    NOTE: This suite uses scripted provider probabilities to test routing,
+    restricted-data blocking, and shadow isolation. It is NOT a live provider
+    accuracy benchmark.
 
     Composition (exact total = 178):
       - 60 clearly answerable memories (Laya confident >= 0.85, no escalation)
@@ -427,7 +479,7 @@ def run_shadow_calibration_178(
     uncertain_low: float = DEFAULT_UNCERTAIN_LOW,
     uncertain_high: float = DEFAULT_UNCERTAIN_HIGH,
 ) -> dict[str, Any]:
-    """Replay the 178-question synthetic calibration set through shadow-mode Laya -> GD2 cascade."""
+    """Replay the 178-question scripted routing-logic regression set through shadow-mode cascade."""
     dataset = list(cases) if cases is not None else build_178_synthetic_calibration_set()
     gd2_calls = 0
     restricted_egress = 0
@@ -500,6 +552,8 @@ def run_shadow_calibration_178(
     cascade_acc = cascade_correct / max(1, n)
     cascade_lcb = clopper_pearson_lcb(cascade_correct, n, alpha=0.05)
     return {
+        "suite_kind": "scripted_routing_regression",
+        "real_provider_calibration": False,
         "n": n,
         "laya_correct": laya_correct,
         "laya_accuracy": round(laya_acc, 4),
@@ -519,6 +573,7 @@ __all__ = [
     "LayaGD2CascadeJudge",
     "ShadowCascadeRecord",
     "build_178_synthetic_calibration_set",
+    "build_broker_gd2_evaluator",
     "clopper_pearson_lcb",
     "run_shadow_calibration_178",
 ]

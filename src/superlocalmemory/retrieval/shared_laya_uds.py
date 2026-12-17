@@ -37,6 +37,8 @@ from pathlib import Path
 from typing import Any
 
 MAX_FRAME_BYTES = 150_000
+SHARED_LAYA_SOCKET_RELPATH = "laya-uds/laya-v2.sock"
+_LEGACY_SOCKET_RELPATH = "laya/worker.sock"
 _SO_PEERCRED = getattr(socket, "SO_PEERCRED", 17)
 _LIBC = None
 
@@ -45,7 +47,13 @@ def default_shared_laya_socket_path() -> Path:
     """Default location of the user-global shared warm Laya UDS socket."""
     xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
     state_root = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
-    return state_root / "qualixar-jev-decision-layer" / "laya" / "worker.sock"
+    return state_root / "qualixar-jev-decision-layer" / SHARED_LAYA_SOCKET_RELPATH
+
+
+def _legacy_shared_laya_socket_path() -> Path:
+    xdg_state = os.environ.get("XDG_STATE_HOME", "").strip()
+    state_root = Path(xdg_state).expanduser() if xdg_state else (Path.home() / ".local" / "state")
+    return state_root / "qualixar-jev-decision-layer" / _LEGACY_SOCKET_RELPATH
 
 
 def _verify_socket_permissions(sock_path: Path) -> bool:
@@ -121,12 +129,22 @@ class SharedLayaUDSAdapter:
         *,
         timeout_s: float = 2.0,
     ) -> None:
+        self._explicit_socket = socket_path is not None
         self.socket_path = (
             Path(socket_path).expanduser().absolute()
             if socket_path is not None
             else default_shared_laya_socket_path()
         )
         self.timeout_s = max(0.05, float(timeout_s))
+
+    def _active_socket_path(self) -> Path:
+        if _verify_socket_permissions(self.socket_path):
+            return self.socket_path
+        if not self._explicit_socket:
+            legacy = _legacy_shared_laya_socket_path()
+            if _verify_socket_permissions(legacy):
+                return legacy
+        return self.socket_path
 
     def available(self) -> bool:
         """True if the shared socket exists, passes 0700/0600 UID checks, and responds to ping."""
@@ -136,7 +154,8 @@ class SharedLayaUDSAdapter:
     def _request(self, payload: Mapping[str, Any], *, timeout_s: float | None = None) -> dict[str, Any] | None:
         if os.name == "nt" or not hasattr(socket, "AF_UNIX"):
             return None
-        if not _verify_socket_permissions(self.socket_path):
+        target = self._active_socket_path()
+        if not _verify_socket_permissions(target):
             return None
         encoded = (json.dumps(payload, separators=(",", ":"), sort_keys=True) + "\n").encode("utf-8")
         if len(encoded) > MAX_FRAME_BYTES:
@@ -145,7 +164,7 @@ class SharedLayaUDSAdapter:
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
                 sock.settimeout(max(0.01, deadline - time.monotonic()))
-                sock.connect(str(self.socket_path))
+                sock.connect(str(target))
                 peer_uid = _get_peer_uid(sock)
                 if peer_uid is None or peer_uid != os.getuid():
                     return None
@@ -230,6 +249,7 @@ class SharedLayaUDSAdapter:
 
 __all__ = [
     "MAX_FRAME_BYTES",
+    "SHARED_LAYA_SOCKET_RELPATH",
     "SharedLayaUDSAdapter",
     "default_shared_laya_socket_path",
 ]

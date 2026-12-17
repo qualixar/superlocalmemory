@@ -295,7 +295,7 @@
   Object.assign(moduleContext, SLMSettingsGroups);
   var { buildStorage, loadStorage, saveStorage, buildScope, loadScope, buildRuntime, loadRuntime, buildCapture, loadCapture, buildRecall, loadRecall, buildInvoke, loadInvoke, buildForgetting, loadForgetting, saveForgetting, buildEvolution, loadEvolution, buildBackup, loadBackup, saveBackupConfig, buildMesh, loadMesh, buildTrust, loadTrust, saveTrust, buildRateLimit, _rlSetLb, loadRateLimit, saveRateLimit, buildDaemon, loadDaemon, saveDaemon } = SLMSettingsGroups;
   function buildAnswerCheck() {
-    var mount = el('div', { 'data-set':'', 'data-txt':'answer check laya jev sufficiency' },
+    var mount = el('div', { 'data-set':'', 'data-txt':'answer check laya jev laya_gd2_cascade sufficiency' },
       { padding:'16px 20px' });
     var g = makeGrp('Answer check', 'shield', [mount]);
     g.id = 'settings-answer-check';  // deep-link target of the Answer Check tab
