@@ -342,6 +342,7 @@ def test_judge_selection_wires_laya_gd2_cascade_and_records_shadow_log(monkeypat
     from superlocalmemory.core import answer_check_state, judge_selection
     from superlocalmemory.core.config import RetrievalConfig
     from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
+    from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
     from superlocalmemory.server.routes.answer_check_actions import SaveRequest, _apply_form
 
     # 1. Real SaveRequest schema accepts laya_gd2_cascade with explicit cascade fields (no substitute config!)
@@ -399,24 +400,46 @@ def test_judge_selection_wires_laya_gd2_cascade_and_records_shadow_log(monkeypat
     )
     assert quarantined_ev("What port?", ["Port 8080", "Unrelated"]) is None
 
-    # 3. Valid uncapped DECIDED broker reply with real observed question_probs works cleanly
-    called = []
-
-    def _fake_dispatch(name, args, **kwargs):
-        called.append((name, args))
-        return {
+    # 3. NEW-04: Aggregate-only broker reply for 2 documents MUST return None (never fabricate 0.0!)
+    agg_only_ev = build_broker_gd2_evaluator(
+        dispatch_fn=lambda _n, _a, **_kw: {
             "status": "DECIDED",
             "action": "sufficient",
             "raw_action": "sufficient",
             "capped_by_calibration": False,
             "question_probs": {"q_sufficient": 0.93},
         }
+    )
+    assert agg_only_ev("What port?", ["Port 8080", "Unrelated"]) is None
+    assert agg_only_ev("What port?", ["Port 8080"]) == (0.93,)
+
+    # 3b. Valid multi-item broker reply returns genuine per-document probabilities for EVERY document
+    called = []
+
+    def _fake_dispatch(name, args, **kwargs):
+        called.append((name, args))
+        if args.get("items") is not None:
+            return {
+                "status": "DECIDED",
+                "items": [
+                    {"index": 0, "answers": {"q_memories_sufficient": {"type": "noul", "noul": 0.93}}},
+                    {"index": 1, "answers": {"q_memories_sufficient": {"type": "noul", "noul": 0.14}}},
+                ],
+            }
+        return {
+            "status": "DECIDED",
+            "action": "sufficient",
+            "raw_action": "sufficient",
+            "capped_by_calibration": False,
+            "question_probs": {"q_memories_sufficient": 0.93},
+        }
 
     ev = build_broker_gd2_evaluator(dispatch_fn=_fake_dispatch)
     probs = ev("What port?", ["Port 8080", "Unrelated"])
-    assert probs == (0.93, 0.0)
+    assert probs == (0.93, 0.14)
     assert called[0][0] == "decide_run"
     assert called[0][1]["recipe"] == "slm.answer-sufficiency"
+    assert len(called[0][1]["items"]) == 2
 
     # 4. Standalone CLI broker transport fallback (when Decision Layer is not on sys.path)
     cli_calls = []
@@ -466,3 +489,88 @@ def test_178_question_synthetic_shadow_calibration_suite():
     assert report["gd2_escalations"] == 50
     assert 0.25 <= report["escalation_rate"] <= 0.30
     assert clopper_pearson_lcb(59, 59, alpha=0.05) >= 0.95
+
+
+def test_high_06_dashboard_save_refuses_missing_cascade_consent_and_runs_e2e_cascade(tmp_path, monkeypatch):
+    """End-to-end dashboard Save -> status -> engine judge -> multi-doc broker -> shadow_log."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from superlocalmemory.core import answer_check_state, judge_selection
+    from superlocalmemory.core.config import RetrievalConfig
+    from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
+    from superlocalmemory.server.routes import answer_check as ac_routes
+    from superlocalmemory.server.routes import answer_check_actions as ac_actions
+    from superlocalmemory.server.routes import answer_check_support as ac_support
+
+    monkeypatch.setattr(ac_routes, "_gate", lambda _req: None)
+    monkeypatch.setattr(ac_actions, "_record_consents", lambda *_a, **_kw: None)
+    monkeypatch.setattr(ac_support, "state_dir", lambda: tmp_path)
+    monkeypatch.setattr(ac_support, "enforce", lambda *_a, **_kw: True)
+    monkeypatch.setattr(ac_support, "attach", lambda *_a, **_kw: None)
+    monkeypatch.setattr(judge_selection, "find_laya", lambda _c: None)
+
+    app = FastAPI()
+    app.include_router(ac_routes.router)
+    app.include_router(ac_actions.router)
+    client = TestClient(app)
+
+    # 1. Saving laya_gd2_cascade with Jev consent=True but cascade_consent=False MUST be refused!
+    r_bad = client.post(
+        "/api/v3/answer-check/save",
+        json={
+            "mode": "laya_gd2_cascade",
+            "provider": "typesafe",
+            "key": "",
+            "consent": True,
+            "rerank": False,
+            "cascade_mode": "shadow",
+            "cascade_consent": False,
+            "data_classification": "internal-minimized",
+        },
+    )
+    assert r_bad.status_code == 400
+    assert "cascade consent" in r_bad.json()["error"].lower()
+
+    # 2. Saving with explicit cascade_consent=True succeeds and persists exact settings!
+    r_ok = client.post(
+        "/api/v3/answer-check/save",
+        json={
+            "mode": "laya_gd2_cascade",
+            "provider": "typesafe",
+            "key": "",
+            "consent": False,
+            "rerank": False,
+            "cascade_mode": "shadow",
+            "cascade_consent": True,
+            "data_classification": "internal-minimized",
+        },
+    )
+    assert r_ok.status_code == 200, r_ok.text
+    status = client.get("/api/v3/answer-check").json()
+    assert status["mode"] == "laya_gd2_cascade"
+    assert status["cascade"]["mode"] == "shadow"
+    assert status["cascade"]["consent"] is True
+    assert status["cascade"]["data_classification"] == "internal-minimized"
+
+    # 3. Persisted config builds LayaGD2CascadeJudge and executes recall -> shadow_log cleanly
+    cfg = answer_check_state.overlay(RetrievalConfig(), tmp_path)
+    judge = judge_selection.build_sufficiency_judge(cfg)
+    assert judge is not None
+    assert judge.backend == "laya_gd2_cascade"
+    assert judge.may_egress is True
+    assert judge.default_data_classification == "internal-minimized"
+    judge._gd2 = build_broker_gd2_evaluator(
+        dispatch_fn=lambda _n, args, **_kw: {
+            "status": "DECIDED",
+            "items": [
+                {"index": 0, "answers": {"q_memories_sufficient": {"type": "noul", "noul": 0.91}}},
+                {"index": 1, "answers": {"q_memories_sufficient": {"type": "noul", "noul": 0.08}}},
+            ],
+        }
+    )
+    judge.assess("Which DB mode?", [JudgeDocument(content="WAL mode enabled."), JudgeDocument(content="Unrelated.")])
+    assert len(judge.shadow_log) == 1
+    assert judge.shadow_log[0].escalated_to_gd2 is True
+    assert judge.shadow_log[0].gd2_confidence == pytest.approx(0.91)
+    judge_selection._stop_everywhere()

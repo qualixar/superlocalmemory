@@ -358,9 +358,11 @@ def _run_qdecide_cli_broker(
         exe,
         "run",
         "--recipe", str(args["recipe"]),
-        "--input", json.dumps(args["input"]),
+        "--input", json.dumps(args.get("input", {})),
         "--classification", str(args.get("data_classification", "internal-minimized")),
     ]
+    if args.get("items") is not None:
+        cmd.extend(["--items", json.dumps(list(args["items"]))])
     if args.get("workspace_path"):
         cmd.extend(["--workspace", str(args["workspace_path"])])
     try:
@@ -380,19 +382,17 @@ def _extract_verified_broker_scores(
     res: Mapping[str, Any],
     doc_count: int,
 ) -> tuple[float, ...] | None:
-    """Extract verified per-document probabilities ONLY from an uncapped, decided broker reply.
+    """Extract genuine per-document probabilities ONLY from an uncapped, decided broker reply.
 
-    NEVER reads `raw_action` and NEVER fabricates probability evidence when the broker
-    capped, abstained, or quarantined the decision.
+    NEVER reads `raw_action`, NEVER fabricates probability evidence when the broker
+    capped, abstained, or quarantined the decision, and NEVER fabricates zero scores
+    for documents 2..N from a single collection-level probability.
     """
     if not isinstance(res, Mapping):
         return None
     if res.get("status") != "DECIDED":
         return None
     if res.get("capped_by_calibration") is True:
-        return None
-    action = str(res.get("action") or "")
-    if action not in ("sufficient", "insufficient"):
         return None
     # Reject quarantined or provenance-flipped responses explicitly
     if any(
@@ -401,14 +401,44 @@ def _extract_verified_broker_scores(
     ):
         return None
 
-    # Prefer explicit per-document scores if the broker returned them
+    # 1. Multi-item broker response (`decide_run(..., items=docs)` -> 1 real GD2 probability per doc)
+    items = res.get("items")
+    if isinstance(items, Sequence) and not isinstance(items, (str, bytes)) and len(items) == doc_count:
+        per_item_probs: list[float] = []
+        for item in items:
+            if not isinstance(item, Mapping):
+                return None
+            ans_map = item.get("answers")
+            if not isinstance(ans_map, Mapping):
+                return None
+            p_doc: float | None = None
+            for key in ("q_memories_sufficient", "q_sufficient", "q_answer_sufficient"):
+                entry = ans_map.get(key)
+                if isinstance(entry, Mapping):
+                    val = entry.get("noul")
+                else:
+                    val = entry
+                if isinstance(val, (int, float)) and not isinstance(val, bool) and 0.0 <= float(val) <= 1.0:
+                    p_doc = float(val)
+                    break
+            if p_doc is None:
+                return None
+            per_item_probs.append(p_doc)
+        return tuple(per_item_probs)
+
+    # 2. Explicit per-document scores list
+    action = str(res.get("action") or "")
+    if action not in ("sufficient", "insufficient"):
+        return None
     per_doc = res.get("document_scores")
     if isinstance(per_doc, Sequence) and not isinstance(per_doc, (str, bytes)) and len(per_doc) == doc_count:
         vals = [float(x) for x in per_doc if isinstance(x, (int, float)) and not isinstance(x, bool)]
         if len(vals) == doc_count and all(0.0 <= v <= 1.0 for v in vals):
             return tuple(vals)
 
-    # Otherwise require an observed scalar sufficiency probability from broker `question_probs`
+    # 3. Single-item aggregate probability: ONLY valid when doc_count == 1 (never fabricate 0.0 for docs 2..N!)
+    if doc_count != 1:
+        return None
     q_probs = res.get("question_probs")
     if not isinstance(q_probs, Mapping) or not q_probs:
         return None
@@ -424,7 +454,7 @@ def _extract_verified_broker_scores(
         return None
     if action == "insufficient" and observed_p > 0.5:
         return None
-    return tuple([observed_p] + [0.0] * (doc_count - 1))
+    return (observed_p,)
 
 
 def build_broker_gd2_evaluator(
@@ -439,15 +469,25 @@ def build_broker_gd2_evaluator(
     Never opens a second HTTP client directly from SLM: delegates policy, egress,
     spend ledger, and receipt chaining to Qualixar Decision Layer's `decide_run`
     (in-process import when available, or `qdecide run` subprocess transport otherwise).
+    When multiple documents are evaluated, uses `items=[...]` (one multi-item GD2 HTTP call)
+    so every document receives a genuine observed probability rather than fabricated zeros.
     """
     def _evaluate(query: str, texts: Sequence[str]) -> tuple[float, ...] | None:
         if not texts:
             return None
-        args: dict[str, Any] = {
-            "recipe": "slm.answer-sufficiency",
-            "input": {"question": query, "memories": [str(t) for t in texts]},
-            "data_classification": "internal-minimized",
-        }
+        if len(texts) > 1:
+            args: dict[str, Any] = {
+                "recipe": "slm.answer-sufficiency",
+                "input": {"question": query},
+                "items": [{"question": query, "memories": [str(t)]} for t in texts],
+                "data_classification": "internal-minimized",
+            }
+        else:
+            args = {
+                "recipe": "slm.answer-sufficiency",
+                "input": {"question": query, "memories": [str(texts[0])]},
+                "data_classification": "internal-minimized",
+            }
         if workspace_path:
             args["workspace_path"] = workspace_path
 

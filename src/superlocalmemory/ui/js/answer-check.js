@@ -119,30 +119,39 @@
 
   /* ── what the saved settings are, and what the form says ──────── */
   function effectiveMode(s) {
-    if (s.mode === 'laya' || s.mode === 'jev' || s.mode === 'off') return s.mode;
+    if (s.mode === 'laya' || s.mode === 'laya_gd2_cascade' || s.mode === 'jev' || s.mode === 'off') return s.mode;
     return s.active === 'laya' ? 'laya' : 'off';
   }
   function savedForm(s) {
     var jev = s.jev || {};
+    var cas = s.cascade || {};
     // "auto" (never chosen) is its own state in the form, not "Off": showing
     // it as Off next to "Not chosen yet" contradicted itself.
     return { mode: s.mode === 'auto' ? 'auto' : effectiveMode(s),
              provider: jev.provider || 'typesafe', key: '',
-             consent: !!jev.consent, rerank: !!(jev.rerank && jev.rerank.enabled) };
+             consent: !!jev.consent, rerank: !!(jev.rerank && jev.rerank.enabled),
+             cascade_mode: cas.mode || 'shadow',
+             cascade_consent: !!cas.consent,
+             data_classification: cas.data_classification || 'restricted' };
   }
   function isDirty() {
     if (!status || !draft) return false;
     var saved = savedForm(status);
     return draft.mode !== saved.mode || draft.provider !== saved.provider ||
-      draft.consent !== saved.consent || draft.rerank !== saved.rerank || !!draft.key.trim();
+      draft.consent !== saved.consent || draft.rerank !== saved.rerank ||
+      draft.cascade_mode !== saved.cascade_mode ||
+      draft.cascade_consent !== saved.cascade_consent ||
+      draft.data_classification !== saved.data_classification ||
+      !!draft.key.trim();
   }
   function layaReady() { return status.laya.state === 'ready'; }
   function jevKeySaved() {
     return !!status.jev.has_key && status.jev.provider === draft.provider;
   }
-  var NAMES = { laya: 'On this Mac', jev: 'Online with Jev', off: 'Off', auto: 'Automatic' };
+  var NAMES = { laya: 'On this Mac', laya_gd2_cascade: 'Laya + GD2 Cascade', jev: 'Online with Jev', off: 'Off', auto: 'Automatic' };
   function runningText(s) {
     if (s.active === 'laya') return 'On this Mac — your memories never leave it.';
+    if (s.active === 'laya_gd2_cascade') return 'Laya + Gemini Decision 2 Cascade (' + ((s.cascade && s.cascade.mode) || 'shadow') + ').';
     if (s.active === 'jev') return 'Online with Jev (' + providerLabel(s.jev.provider) + ').';
     return 'Nothing — answers are not checked.';
   }
@@ -181,6 +190,7 @@
     if (!canManage) mountEl.appendChild(note('You can look, but only an admin can change this.', 'bad'));
     mountEl.appendChild(buildChoices());
     mountEl.appendChild(buildLaya());
+    mountEl.appendChild(buildCascade());
     mountEl.appendChild(buildJev());
     mountEl.appendChild(buildSaveBar());
     if (focused) {
@@ -471,6 +481,56 @@
     });
   }
 
+  /* ── Laya + Gemini Decision 2 Cascade ────────────────────────── */
+  function buildCascade() {
+    var box = card('Laya + Gemini Decision 2 Cascade', 'ac-cascade');
+    box.appendChild(note(
+      'Runs local Laya first. For uncertain non-restricted queries, escalates to Gemini Decision 2 through the Qualixar Decision Layer broker (shadow mode logs without altering recall).',
+      'dim'
+    ));
+    var modeSel = el('select', { 'data-ac': 'cascade-mode', 'aria-label': 'Cascade mode' }, {
+      height: '34px', borderRadius: 'var(--r-md)', border: '1px solid var(--border)',
+      background: 'var(--card-2)', color: 'var(--fg)', padding: '0 10px', fontSize: '13px'
+    });
+    [['shadow', 'Shadow (log only — default)'], ['active', 'Active (requires calibrated cell)']].forEach(function (opt) {
+      var o = el('option', { value: opt[0], text: opt[1] });
+      o.selected = draft.cascade_mode === opt[0];
+      modeSel.appendChild(o);
+    });
+    modeSel.disabled = !canManage;
+    modeSel.addEventListener('change', function () {
+      draft.cascade_mode = modeSel.value; savedNote = ''; formError = ''; render();
+    });
+
+    var clsSel = el('select', { 'data-ac': 'cascade-classification', 'aria-label': 'Cascade data classification' }, {
+      height: '34px', borderRadius: 'var(--r-md)', border: '1px solid var(--border)',
+      background: 'var(--card-2)', color: 'var(--fg)', padding: '0 10px', fontSize: '13px'
+    });
+    [['restricted', 'Restricted (local Laya only — never escalates)'],
+     ['internal-minimized', 'Internal-minimized (may escalate uncertain items)'],
+     ['public', 'Public (may escalate uncertain items)']].forEach(function (opt) {
+      var o = el('option', { value: opt[0], text: opt[1] });
+      o.selected = draft.data_classification === opt[0];
+      clsSel.appendChild(o);
+    });
+    clsSel.disabled = !canManage;
+    clsSel.addEventListener('change', function () {
+      draft.data_classification = clsSel.value; savedNote = ''; formError = ''; render();
+    });
+
+    box.appendChild(row(modeSel, clsSel));
+    box.appendChild(checkbox(
+      'cascade-consent',
+      'I understand uncertain non-restricted memories are evaluated by Gemini Decision 2 via Qualixar Decision Layer under my local policy and monthly spend cap. Restricted memories never leave this Mac.',
+      draft.cascade_consent,
+      function (on) {
+        draft.cascade_consent = on;
+        savedNote = ''; formError = ''; render();
+      }
+    ));
+    return box;
+  }
+
   /* ── Online with Jev ─────────────────────────────────────────── */
   // Approved wording — do not edit (tests/test_server/test_answer_check_rerank_api.py).
   var CONSENT_TEXT = 'When on, each recall sends your question and its top ' +
@@ -642,7 +702,15 @@
     var running = effectiveMode(status);
     if (running !== draft.mode && running !== 'off' && draft.mode !== 'off' && draft.mode !== 'auto' &&
         !leavingJev && !window.confirm('Only one option runs at a time: this turns ' + NAMES[running] + ' off. Save?')) return;
-    var body = { provider: draft.provider, key: draft.key.trim(), consent: draft.consent, rerank: draft.rerank };
+    var body = {
+      provider: draft.provider,
+      key: draft.key.trim(),
+      consent: draft.consent,
+      rerank: draft.rerank,
+      cascade_mode: draft.cascade_mode,
+      cascade_consent: draft.cascade_consent,
+      data_classification: draft.data_classification
+    };
     // The never-chosen start state stays as it is unless the person picked something.
     if (draft.mode !== 'auto') body.mode = draft.mode;
     var b = mountEl.querySelector('[data-ac="ac-save"]');

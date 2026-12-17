@@ -87,6 +87,9 @@ def _refusal(mode: str, body: SaveRequest, retrieval: Any) -> str:
                 return "Paste your Jev key first, then Save."
         if not body.consent:
             return "Tick the notice about what is sent to Jev, then Save."
+    if mode == judge_selection.MODE_LAYA_GD2_CASCADE:
+        if body.cascade_consent is not True:
+            return "Tick the Laya + Gemini Decision 2 cascade consent notice first, then Save."
     if body.key.strip() and not judge_keys.is_usable_key(body.key.strip()):
         return "That doesn't look like a key. Paste the whole key, then Save."
     return ""
@@ -109,8 +112,6 @@ def _apply_form(body: SaveRequest, mode: str):
             updated["sufficiency_cascade_mode"] = "shadow"
         if body.cascade_consent is not None:
             updated["sufficiency_cascade_consent"] = bool(body.cascade_consent)
-        elif mode == judge_selection.MODE_LAYA_GD2_CASCADE:
-            updated["sufficiency_cascade_consent"] = bool(body.consent)
         if body.data_classification is not None:
             updated["sufficiency_data_classification"] = body.data_classification
         return updated

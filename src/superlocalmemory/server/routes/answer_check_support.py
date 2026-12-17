@@ -122,7 +122,12 @@ def forget_managed_install(
     return out
 
 
-_MODE_LABELS = {"laya": "on this Mac", "jev": "online with Jev", "off": "off"}
+_MODE_LABELS = {
+    "laya": "on this Mac",
+    "laya_gd2_cascade": "Laya + Gemini Decision 2 cascade",
+    "jev": "online with Jev",
+    "off": "off",
+}
 
 
 def rerank_chosen(retrieval: Any) -> bool:
@@ -415,6 +420,12 @@ def build_status(app_state: Any) -> dict[str, Any]:
             "consent": retrieval.sufficiency_jev_consent is True,
             "rerank": rerank,
             "ladder": ladder_state(provider),
+        },
+        "cascade": {
+            "mode": str(getattr(retrieval, "sufficiency_cascade_mode", "shadow")),
+            "consent": getattr(retrieval, "sufficiency_cascade_consent", False) is True,
+            "calibrated": getattr(retrieval, "sufficiency_cascade_calibrated", False) is True,
+            "data_classification": str(getattr(retrieval, "sufficiency_data_classification", "restricted")),
         },
         "apple_silicon": sufficiency.laya_supported(),
         "calibration_status": calibration_status(active, rerank["active"]),
