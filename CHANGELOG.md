@@ -5,6 +5,24 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.41] - 2026-12-17
+
+### Added
+
+- **Shadow GD2 answer-sufficiency cascade (`laya_gd2_cascade`).** Retrieval can now run local Laya checks alongside shadow GD2 escalation through the Decision Layer broker (`slm.answer-sufficiency`), wired across `RetrievalConfig`, `judge_selection`, `engine_wiring`, and the Answer Check dashboard controls. Shadow mode is the default: Laya answers the request while shadow metrics track disagreements until calibration passes.
+- **Shared warm Laya UDS client.** Added `shared_laya_uds.py` pointing at the shared `laya-uds/laya-v2.sock` socket used by Decision Layer so both processes reuse one warm local worker instead of duplicating model loads.
+- **Persistent SQLite shadow calibration store and labeling endpoints.** Shadow cascade metrics now write to `cascade_shadow.db` with zero memory text stored, 30-day retention, and a bounded in-memory deque. Active cascade mode stays locked until the store reaches at least 59 labeled disagreements and a Clopper-Pearson lower confidence bound of 0.95 or higher. Reviewers can inspect unlabeled disagreements via `GET /api/v3/answer-check/cascade/disagreements` and record outcomes via `POST /api/v3/answer-check/cascade/label`.
+
+### Changed
+
+- **Explicit `may_egress` gating replaces `backend == "jev"` checks.** The answer-check stage, memoization key, and egress notice now check explicit `may_egress` capability rather than hardcoding a backend name.
+- **Per-document multi-item GD2 scoring and dashboard consent controls.** Multi-document cascade requests score each document explicitly and never synthesize numeric scores from capped raw actions. The Answer Check dashboard exposes explicit cascade consent and data-classification controls.
+
+### Security
+
+- **Classification clamping against active Decision Layer policy.** Single-document and multi-document cascade requests propagate the selected `data_classification` to the broker and clamp it against the active Decision Layer policy so a caller cannot silently downgrade workspace classification.
+- **Contradiction quarantine for flagged items.** Items with `q_contradicted >= 0.5` are rejected during cascade scoring and recorded under `GD2_ITEM_INJECTION_FLAGGED`.
+
 ## [4.2.40] — No false "truncated write" warning on wider vectors
 
 ### Fixed
