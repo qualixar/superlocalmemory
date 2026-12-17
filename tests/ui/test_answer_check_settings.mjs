@@ -133,8 +133,11 @@ describe('Answer check settings', function () {
     assert.match(p.text('.ac-key-unsaved'), /Not saved yet/);
     await click(p, p.ac('ac-save'));
     const save = p.sent.find((s) => s.url.endsWith('/save'));
+    // The whole form is sent, cascade controls included. Untouched, they carry the
+    // safest values the server accepts: shadow mode, no consent, restricted data.
     assert.deepEqual(save.body, { provider: 'typesafe', key: 'sk-test-fake', consent: false,
-                                  rerank: false, mode: 'jev' });
+                                  rerank: false, cascade_mode: 'shadow', cascade_consent: false,
+                                  data_classification: 'restricted', mode: 'jev' });
     assert.match(p.text('.ac-save-state'), /Tick the notice/);
   });
 
