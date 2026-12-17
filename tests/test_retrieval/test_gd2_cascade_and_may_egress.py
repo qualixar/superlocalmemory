@@ -338,38 +338,103 @@ def test_cross_repo_default_laya_socket_path_matches_decision_layer(monkeypatch,
         assert DL_REL == SHARED_LAYA_SOCKET_RELPATH
 
 
-def test_judge_selection_wires_laya_gd2_cascade_and_records_shadow_log(monkeypatch):
-    from types import SimpleNamespace
-    from superlocalmemory.core import judge_selection
+def test_judge_selection_wires_laya_gd2_cascade_and_records_shadow_log(monkeypatch, tmp_path):
+    from superlocalmemory.core import answer_check_state, judge_selection
+    from superlocalmemory.core.config import RetrievalConfig
     from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
+    from superlocalmemory.server.routes.answer_check_actions import SaveRequest, _apply_form
 
-    cfg = SimpleNamespace(
-        sufficiency_judge="laya_gd2_cascade",
-        sufficiency_cascade_mode="shadow",
-        sufficiency_cascade_consent=True,
-        sufficiency_cascade_calibrated=False,
-        sufficiency_data_classification="internal-minimized",
+    # 1. Real SaveRequest schema accepts laya_gd2_cascade with explicit cascade fields (no substitute config!)
+    req = SaveRequest(
+        mode="laya_gd2_cascade",
+        provider="typesafe",
+        key="",
+        consent=True,
+        rerank=False,
+        cascade_mode="shadow",
+        cascade_consent=True,
+        data_classification="internal-minimized",
     )
+    persisted = answer_check_state.update(
+        tmp_path,
+        _apply_form(req, "laya_gd2_cascade"),
+        seed=lambda: answer_check_state.snapshot(RetrievalConfig()),
+    )
+    assert persisted is not None
+    assert persisted["sufficiency_judge"] == "laya_gd2_cascade"
+    assert persisted["sufficiency_cascade_mode"] == "shadow"
+    assert persisted["sufficiency_cascade_consent"] is True
+    assert persisted["sufficiency_data_classification"] == "internal-minimized"
+
+    # Real RetrievalConfig dataclass overlaid from answer_check.json on disk
+    cfg = answer_check_state.overlay(RetrievalConfig(), tmp_path)
     assert judge_selection.resolve_judge_mode(cfg) == "laya_gd2_cascade"
     monkeypatch.setattr(judge_selection, "find_laya", lambda _c: None)
     judge = judge_selection.build_sufficiency_judge(cfg)
     assert judge is not None
     assert judge.backend == "laya_gd2_cascade"
     assert judge.cascade_mode == "shadow"
+    assert judge.may_egress is True
 
-    # Verify broker evaluator calls decide_run with slm.answer-sufficiency
+    # 2. NEW-04: Capped or quarantined broker replies MUST return None (never synthesize 0.90 from raw_action!)
+    capped_ev = build_broker_gd2_evaluator(
+        dispatch_fn=lambda _n, _a, **_kw: {
+            "status": "CAPPED_UNCERTIFIED",
+            "action": "verify",
+            "raw_action": "sufficient",
+            "capped_by_calibration": True,
+            "question_probs": {"q_sufficient": 0.96},
+        }
+    )
+    assert capped_ev("What port?", ["Port 8080", "Unrelated"]) is None
+
+    quarantined_ev = build_broker_gd2_evaluator(
+        dispatch_fn=lambda _n, _a, **_kw: {
+            "status": "DECIDED",
+            "action": "sufficient",
+            "capped_by_calibration": False,
+            "reasons": ["PROVENANCE_FLIP_QUARANTINE"],
+            "question_probs": {"q_sufficient": 0.96},
+        }
+    )
+    assert quarantined_ev("What port?", ["Port 8080", "Unrelated"]) is None
+
+    # 3. Valid uncapped DECIDED broker reply with real observed question_probs works cleanly
     called = []
+
     def _fake_dispatch(name, args, **kwargs):
         called.append((name, args))
-        return {"action": "verify", "raw_action": "sufficient"}
+        return {
+            "status": "DECIDED",
+            "action": "sufficient",
+            "raw_action": "sufficient",
+            "capped_by_calibration": False,
+            "question_probs": {"q_sufficient": 0.93},
+        }
 
     ev = build_broker_gd2_evaluator(dispatch_fn=_fake_dispatch)
     probs = ev("What port?", ["Port 8080", "Unrelated"])
-    assert probs == (0.9, 0.1)
+    assert probs == (0.93, 0.0)
     assert called[0][0] == "decide_run"
     assert called[0][1]["recipe"] == "slm.answer-sufficiency"
 
-    # Recall through cascade emits a shadow_log record
+    # 4. Standalone CLI broker transport fallback (when Decision Layer is not on sys.path)
+    cli_calls = []
+    cli_ev = build_broker_gd2_evaluator(
+        cli_runner=lambda args: (
+            cli_calls.append(args),
+            {
+                "status": "DECIDED",
+                "action": "insufficient",
+                "capped_by_calibration": False,
+                "question_probs": {"q_sufficient": 0.12},
+            },
+        )[1]
+    )
+    assert cli_ev("What port?", ["Unrelated"]) == (0.12,)
+    assert cli_calls[0]["recipe"] == "slm.answer-sufficiency"
+
+    # 5. Recall through cascade emits a shadow_log record without altering verdict
     judge._gd2 = ev
     judge.assess("What port?", [JudgeDocument(content="Port 8080")])
     assert len(judge.shadow_log) == 1

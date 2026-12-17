@@ -38,8 +38,17 @@ router = APIRouter(prefix="/api/v3/answer-check", tags=["answer-check"])
 
 #: What changes which check runs, or what it may send. Anything else saved
 #: (nothing, today) would not need the running check rebuilt.
-_JUDGE_FIELDS = ("sufficiency_judge", "sufficiency_jev_provider", "sufficiency_jev_consent",
-                 "sufficiency_jev_rerank", "sufficiency_jev_rerank_consent")
+_JUDGE_FIELDS = (
+    "sufficiency_judge",
+    "sufficiency_jev_provider",
+    "sufficiency_jev_consent",
+    "sufficiency_jev_rerank",
+    "sufficiency_jev_rerank_consent",
+    "sufficiency_cascade_mode",
+    "sufficiency_cascade_consent",
+    "sufficiency_cascade_calibrated",
+    "sufficiency_data_classification",
+)
 
 
 class SaveRequest(BaseModel):
@@ -49,11 +58,14 @@ class SaveRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    mode: str | None = Field(None, pattern="^(laya|jev|off)$")
+    mode: str | None = Field(None, pattern="^(laya|jev|laya_gd2_cascade|off)$")
     provider: str = Field(..., pattern=base._PROVIDER_PATTERN)
     key: str = Field("", max_length=4096)
     consent: StrictBool
     rerank: StrictBool = False
+    cascade_mode: str | None = Field(None, pattern="^(shadow|active)$")
+    cascade_consent: StrictBool | None = None
+    data_classification: str | None = Field(None, pattern="^(restricted|internal-minimized|public)$")
 
 
 def _refusal(mode: str, body: SaveRequest, retrieval: Any) -> str:
@@ -83,11 +95,25 @@ def _refusal(mode: str, body: SaveRequest, retrieval: Any) -> str:
 def _apply_form(body: SaveRequest, mode: str):
     def change(values: dict) -> dict:
         rerank = bool(body.rerank and body.consent)
-        return {**values, "sufficiency_judge": mode,
-                "sufficiency_jev_provider": body.provider,
-                "sufficiency_jev_consent": bool(body.consent),
-                "sufficiency_jev_rerank": rerank,
-                "sufficiency_jev_rerank_consent": rerank}
+        updated = {
+            **values,
+            "sufficiency_judge": mode,
+            "sufficiency_jev_provider": body.provider,
+            "sufficiency_jev_consent": bool(body.consent),
+            "sufficiency_jev_rerank": rerank,
+            "sufficiency_jev_rerank_consent": rerank,
+        }
+        if body.cascade_mode is not None:
+            updated["sufficiency_cascade_mode"] = body.cascade_mode
+        elif mode == judge_selection.MODE_LAYA_GD2_CASCADE and not values.get("sufficiency_cascade_mode"):
+            updated["sufficiency_cascade_mode"] = "shadow"
+        if body.cascade_consent is not None:
+            updated["sufficiency_cascade_consent"] = bool(body.cascade_consent)
+        elif mode == judge_selection.MODE_LAYA_GD2_CASCADE:
+            updated["sufficiency_cascade_consent"] = bool(body.consent)
+        if body.data_classification is not None:
+            updated["sufficiency_data_classification"] = body.data_classification
+        return updated
     return change
 
 

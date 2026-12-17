@@ -340,27 +340,109 @@ class LayaGD2CascadeJudge:
         return JudgeOutcome(None, STATUS_UNAVAILABLE)
 
 
+def _run_qdecide_cli_broker(
+    args: Mapping[str, Any],
+    *,
+    qdecide_bin: str | None = None,
+    timeout_s: float = 15.0,
+) -> Mapping[str, Any] | None:
+    """Standalone CLI transport invoking `qdecide run` when Decision Layer is not on sys.path."""
+    import json
+    import shutil
+    import subprocess
+
+    exe = qdecide_bin or shutil.which("qdecide")
+    if not exe:
+        return None
+    cmd = [
+        exe,
+        "run",
+        "--recipe", str(args["recipe"]),
+        "--input", json.dumps(args["input"]),
+        "--classification", str(args.get("data_classification", "internal-minimized")),
+    ]
+    if args.get("workspace_path"):
+        cmd.extend(["--workspace", str(args["workspace_path"])])
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout_s, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not (proc.stdout or "").strip():
+        return None
+    try:
+        parsed = json.loads(proc.stdout)
+        return parsed if isinstance(parsed, Mapping) else None
+    except ValueError:
+        return None
+
+
+def _extract_verified_broker_scores(
+    res: Mapping[str, Any],
+    doc_count: int,
+) -> tuple[float, ...] | None:
+    """Extract verified per-document probabilities ONLY from an uncapped, decided broker reply.
+
+    NEVER reads `raw_action` and NEVER fabricates probability evidence when the broker
+    capped, abstained, or quarantined the decision.
+    """
+    if not isinstance(res, Mapping):
+        return None
+    if res.get("status") != "DECIDED":
+        return None
+    if res.get("capped_by_calibration") is True:
+        return None
+    action = str(res.get("action") or "")
+    if action not in ("sufficient", "insufficient"):
+        return None
+    # Reject quarantined or provenance-flipped responses explicitly
+    if any(
+        isinstance(r, str) and ("QUARANTINE" in r.upper() or "TPI" in r.upper() or "CAPPED" in r.upper())
+        for r in (res.get("reasons") or ())
+    ):
+        return None
+
+    # Prefer explicit per-document scores if the broker returned them
+    per_doc = res.get("document_scores")
+    if isinstance(per_doc, Sequence) and not isinstance(per_doc, (str, bytes)) and len(per_doc) == doc_count:
+        vals = [float(x) for x in per_doc if isinstance(x, (int, float)) and not isinstance(x, bool)]
+        if len(vals) == doc_count and all(0.0 <= v <= 1.0 for v in vals):
+            return tuple(vals)
+
+    # Otherwise require an observed scalar sufficiency probability from broker `question_probs`
+    q_probs = res.get("question_probs")
+    if not isinstance(q_probs, Mapping) or not q_probs:
+        return None
+    observed_p: float | None = None
+    for key in ("q_memories_sufficient", "q_sufficient", "q_answer_sufficient"):
+        val = q_probs.get(key)
+        if isinstance(val, (int, float)) and not isinstance(val, bool) and 0.0 <= float(val) <= 1.0:
+            observed_p = float(val)
+            break
+    if observed_p is None:
+        return None
+    if action == "sufficient" and observed_p < 0.5:
+        return None
+    if action == "insufficient" and observed_p > 0.5:
+        return None
+    return tuple([observed_p] + [0.0] * (doc_count - 1))
+
+
 def build_broker_gd2_evaluator(
     *,
     workspace_path: str | None = None,
     base: Any = None,
     dispatch_fn: Callable[..., Mapping[str, Any]] | None = None,
+    cli_runner: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
 ) -> Callable[[str, Sequence[str]], tuple[float, ...] | None]:
     """Build a GD2 evaluator that routes through the Decision Layer broker (`slm.answer-sufficiency`).
 
     Never opens a second HTTP client directly from SLM: delegates policy, egress,
-    spend ledger, and receipt chaining to Qualixar Decision Layer's `decide_run`.
+    spend ledger, and receipt chaining to Qualixar Decision Layer's `decide_run`
+    (in-process import when available, or `qdecide run` subprocess transport otherwise).
     """
     def _evaluate(query: str, texts: Sequence[str]) -> tuple[float, ...] | None:
         if not texts:
             return None
-        caller = dispatch_fn
-        if caller is None:
-            try:
-                from jev_auto.v2.mcp_v2 import dispatch_v2
-                caller = dispatch_v2
-            except Exception:
-                return None
         args: dict[str, Any] = {
             "recipe": "slm.answer-sufficiency",
             "input": {"question": query, "memories": [str(t) for t in texts]},
@@ -368,19 +450,29 @@ def build_broker_gd2_evaluator(
         }
         if workspace_path:
             args["workspace_path"] = workspace_path
-        try:
-            res = caller("decide_run", args, base=base)
-        except Exception:
+
+        res: Mapping[str, Any] | None = None
+        caller = dispatch_fn
+        if caller is None and cli_runner is None:
+            try:
+                from jev_auto.v2.mcp_v2 import dispatch_v2
+                caller = dispatch_v2
+            except Exception:
+                caller = None
+        if caller is not None:
+            try:
+                res = caller("decide_run", args, base=base)
+            except Exception:
+                return None
+        else:
+            runner = cli_runner or _run_qdecide_cli_broker
+            try:
+                res = runner(args)
+            except Exception:
+                return None
+        if res is None:
             return None
-        if not isinstance(res, Mapping):
-            return None
-        action = str(res.get("action", "abstain"))
-        raw_action = str(res.get("raw_action", action))
-        if raw_action == "sufficient":
-            return tuple([0.90] + [0.10] * (len(texts) - 1))
-        if raw_action == "insufficient":
-            return tuple([0.10] * len(texts))
-        return None
+        return _extract_verified_broker_scores(res, len(texts))
 
     return _evaluate
 

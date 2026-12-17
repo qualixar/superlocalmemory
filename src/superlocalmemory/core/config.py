@@ -550,6 +550,11 @@ class RetrievalConfig:
     # Turning Jev off, removing its key or withdrawing either consent clears both.
     sufficiency_jev_rerank: bool = False
     sufficiency_jev_rerank_k: int = 20
+    # Laya -> GD2 cascade (shadow by default; fails closed to local Laya on restricted data).
+    sufficiency_cascade_mode: str = "shadow"  # "shadow" | "active"
+    sufficiency_cascade_consent: bool = False
+    sufficiency_cascade_calibrated: bool = False
+    sufficiency_data_classification: str = "restricted"  # "restricted" | "internal-minimized" | "public"
     sufficiency_jev_rerank_consent: bool = False
     # "" = PyTorch (~500MB stable), "onnx" = ONNX (leaks on ARM64 CoreML),
     # "openai"/"remote" = v3.8.12 (issue #105) OpenAI-compatible /v1/rerank

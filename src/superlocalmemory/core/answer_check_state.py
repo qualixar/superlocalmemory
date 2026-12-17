@@ -50,6 +50,7 @@ FAIL_CLOSED: Mapping[str, bool] = {
     "sufficiency_jev_consent": False,
     "sufficiency_jev_rerank": False,
     "sufficiency_jev_rerank_consent": False,
+    "sufficiency_cascade_consent": False,
 }
 
 _PROCESS_LOCK = threading.RLock()
