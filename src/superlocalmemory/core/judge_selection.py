@@ -510,7 +510,11 @@ def _construct_laya_gd2_cascade(retrieval_config: Any) -> Any:
     default_cls = str(
         getattr(retrieval_config, "sufficiency_data_classification", "restricted") or "restricted"
     ).strip().lower()
-    gd2_eval = build_broker_gd2_evaluator() if consent else None
+    gd2_eval = (
+        build_broker_gd2_evaluator(default_data_classification=default_cls)
+        if consent
+        else None
+    )
     return LayaGD2CascadeJudge(
         laya_judge=local_laya,
         shared_laya_uds=shared_uds,

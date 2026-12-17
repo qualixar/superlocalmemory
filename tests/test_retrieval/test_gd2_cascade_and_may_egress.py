@@ -574,3 +574,47 @@ def test_high_06_dashboard_save_refuses_missing_cascade_consent_and_runs_e2e_cas
     assert judge.shadow_log[0].escalated_to_gd2 is True
     assert judge.shadow_log[0].gd2_confidence == pytest.approx(0.91)
     judge_selection._stop_everywhere()
+
+
+def test_high_06_cascade_carries_selected_classification_for_single_and_multi_doc():
+    from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
+
+    seen_calls: list[dict] = []
+
+    def _fake_dispatch(tool_name, args, **_kw):
+        seen_calls.append({"tool": tool_name, "args": dict(args)})
+        if "items" in args:
+            return {
+                "status": "DECIDED",
+                "items": [
+                    {"index": 0, "answers": {"q_memories_sufficient": {"type": "noul", "noul": 0.92}}},
+                    {"index": 1, "answers": {"q_memories_sufficient": {"type": "noul", "noul": 0.14}}},
+                ],
+            }
+        return {
+            "status": "DECIDED",
+            "action": "sufficient",
+            "capped_by_calibration": False,
+            "question_probs": {"q_memories_sufficient": 0.89},
+        }
+
+    ev = build_broker_gd2_evaluator(
+        default_data_classification="public",
+        dispatch_fn=_fake_dispatch,
+    )
+    # Single-doc carries "public"
+    s1 = ev("q?", ["doc1"], data_classification="public")
+    assert s1 == (0.89,)
+    assert seen_calls[-1]["args"]["data_classification"] == "public"
+    # Multi-doc carries "public"
+    s2 = ev("q?", ["doc1", "doc2"], data_classification="public")
+    assert s2 == (0.92, 0.14)
+    assert seen_calls[-1]["args"]["data_classification"] == "public"
+    # Multi-doc carries "internal-minimized" when explicitly selected
+    s3 = ev("q?", ["doc1", "doc2"], data_classification="internal-minimized")
+    assert s3 == (0.92, 0.14)
+    assert seen_calls[-1]["args"]["data_classification"] == "internal-minimized"
+    # Restricted classification NEVER egresses to broker cloud path (fail-closed)
+    before = len(seen_calls)
+    assert ev("secret?", ["private doc"], data_classification="restricted") is None
+    assert len(seen_calls) == before

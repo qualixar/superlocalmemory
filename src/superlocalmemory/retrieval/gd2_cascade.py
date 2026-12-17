@@ -289,7 +289,11 @@ class LayaGD2CascadeJudge:
         reason = "LAYA_CONFIDENT_LOCAL"
         if needs_escalation and self.may_egress and self._gd2 is not None:
             escalated = True
-            gd2_probs = self._gd2(query, [d.content for d in docs])
+            doc_texts = [d.content for d in docs]
+            try:
+                gd2_probs = self._gd2(query, doc_texts, data_classification=classification)
+            except TypeError:
+                gd2_probs = self._gd2(query, doc_texts)
             if gd2_probs and len(gd2_probs) == len(docs):
                 gd2_verdict = SufficiencyVerdict(
                     probabilities=tuple(float(p) for p in gd2_probs),
@@ -461,32 +465,44 @@ def build_broker_gd2_evaluator(
     *,
     workspace_path: str | None = None,
     base: Any = None,
+    default_data_classification: str = "internal-minimized",
     dispatch_fn: Callable[..., Mapping[str, Any]] | None = None,
     cli_runner: Callable[[Mapping[str, Any]], Mapping[str, Any] | None] | None = None,
-) -> Callable[[str, Sequence[str]], tuple[float, ...] | None]:
+) -> Callable[..., tuple[float, ...] | None]:
     """Build a GD2 evaluator that routes through the Decision Layer broker (`slm.answer-sufficiency`).
 
     Never opens a second HTTP client directly from SLM: delegates policy, egress,
     spend ledger, and receipt chaining to Qualixar Decision Layer's `decide_run`
     (in-process import when available, or `qdecide run` subprocess transport otherwise).
-    When multiple documents are evaluated, uses `items=[...]` (one multi-item GD2 HTTP call)
-    so every document receives a genuine observed probability rather than fabricated zeros.
+    Carries the selected `data_classification` (refusing `"restricted"` cloud egress
+    fail-closed) through to both single-doc and multi-item broker requests.
     """
-    def _evaluate(query: str, texts: Sequence[str]) -> tuple[float, ...] | None:
+    default_cls = str(default_data_classification or "internal-minimized").strip().lower()
+
+    def _evaluate(
+        query: str,
+        texts: Sequence[str],
+        *,
+        data_classification: str | None = None,
+    ) -> tuple[float, ...] | None:
         if not texts:
+            return None
+        eff_cls = str(data_classification or default_cls).strip().lower()
+        if eff_cls not in ("public", "internal-minimized"):
+            # Invariant I3: never send restricted or unknown classification to cloud GD2
             return None
         if len(texts) > 1:
             args: dict[str, Any] = {
                 "recipe": "slm.answer-sufficiency",
                 "input": {"question": query},
                 "items": [{"question": query, "memories": [str(t)]} for t in texts],
-                "data_classification": "internal-minimized",
+                "data_classification": eff_cls,
             }
         else:
             args = {
                 "recipe": "slm.answer-sufficiency",
                 "input": {"question": query, "memories": [str(texts[0])]},
-                "data_classification": "internal-minimized",
+                "data_classification": eff_cls,
             }
         if workspace_path:
             args["workspace_path"] = workspace_path
