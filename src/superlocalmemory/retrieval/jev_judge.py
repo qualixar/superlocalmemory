@@ -241,6 +241,7 @@ def _headers(key: str) -> dict[str, str]:
 
 class JevSufficiencyJudge:
     backend = "jev"
+    may_egress = True
 
     def __init__(self, *, provider: str, key_store: JudgeKeyStore,
                  timeout_s: float = 2.0, top_k: int = 3,

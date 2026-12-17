@@ -298,6 +298,7 @@ class LayaSufficiencyJudge:
     """
 
     backend = "laya"
+    may_egress = False
 
     def __init__(
         self,

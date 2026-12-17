@@ -17,12 +17,24 @@ from __future__ import annotations
 
 from typing import Any
 
-_PROVIDER_NAMES = {"typesafe": "TypeSafe", "openrouter": "OpenRouter"}
+_PROVIDER_NAMES = {
+    "typesafe": "TypeSafe",
+    "openrouter": "OpenRouter",
+    "gemini-decision-2": "Google Gemini Decision 2",
+}
+_ONLINE_MODES = frozenset({"jev", "gd2", "laya_gd2_cascade"})
 
 
 def online_check_on(retrieval: Any) -> bool:
+    if getattr(retrieval, "may_egress", None) is True:
+        return True
     mode = str(getattr(retrieval, "sufficiency_judge", "") or "").strip().lower()
-    return mode == "jev" and getattr(retrieval, "sufficiency_jev_consent", False) is True
+    if mode not in _ONLINE_MODES:
+        return False
+    return (
+        getattr(retrieval, "sufficiency_jev_consent", False) is True
+        or getattr(retrieval, "sufficiency_gd2_consent", False) is True
+    )
 
 
 def _reorder_count(retrieval: Any) -> int:

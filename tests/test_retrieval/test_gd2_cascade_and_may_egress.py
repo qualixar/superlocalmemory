@@ -1,0 +1,336 @@
+# Copyright (c) 2026 Varun Pratap Bhardwaj / Qualixar
+# Licensed under AGPL-3.0-or-later - see LICENSE file
+
+"""Tests for Phase 5B: may_egress capability check, shared Laya UDS, and 178-Q GD2 cascade."""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import threading
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from superlocalmemory.core import answer_check_memo, answer_check_stage, egress_notice
+from superlocalmemory.retrieval.answer_check_status import DETAIL_OTHER_PROFILE, STATUS_SKIPPED
+from superlocalmemory.retrieval.gd2_cascade import (
+    LayaGD2CascadeJudge,
+    build_178_synthetic_calibration_set,
+    clopper_pearson_lcb,
+    run_shadow_calibration_178,
+)
+from superlocalmemory.retrieval.judge_recipe import JudgeDocument
+from superlocalmemory.retrieval.shared_laya_uds import SharedLayaUDSAdapter
+from superlocalmemory.retrieval.sufficiency import SufficiencyVerdict
+
+
+def _make_response(profile_ids: list[str]):
+    results = [
+        SimpleNamespace(
+            fact=SimpleNamespace(
+                fact_id=f"f{i}",
+                content=f"Memory text {i}",
+                profile_id=pid,
+                memory_kind="semantic",
+            )
+        )
+        for i, pid in enumerate(profile_ids)
+    ]
+    return SimpleNamespace(results=results)
+
+
+def test_may_egress_replaces_backend_string_check_on_cross_profile_block():
+    class _GD2Judge:
+        backend = "gd2"
+        may_egress = True
+        top_k = 3
+        ready = True
+
+        def judge(self, query, docs):
+            raise AssertionError("Must not be called when another profile's memory is present")
+
+    engine = SimpleNamespace(_sufficiency_judge=_GD2Judge(), _db=None)
+    resp = _make_response(["work", "personal"])
+    outcome = answer_check_stage.run_answer_check(
+        engine, "what is the release date?", resp, profile_id="work"
+    )
+    assert outcome.status == STATUS_SKIPPED
+    assert outcome.detail == DETAIL_OTHER_PROFILE
+    assert answer_check_stage.judge_may_egress(_GD2Judge()) is True
+    assert answer_check_memo.remembers(_GD2Judge()) is False
+
+
+def test_may_egress_explicit_false_overrides_and_legacy_jev_preserved():
+    local_custom = SimpleNamespace(backend="custom_local", may_egress=False)
+    legacy_jev = SimpleNamespace(backend="jev")  # no may_egress attr — legacy compat
+    cloud_custom = SimpleNamespace(backend="gd2", may_egress=True, rerank_enabled=True, rerank_and_judge=lambda *a: None)
+
+    assert answer_check_stage.judge_may_egress(local_custom) is False
+    assert answer_check_stage.judge_may_egress(legacy_jev) is True
+    assert answer_check_stage.judge_may_egress(cloud_custom) is True
+    assert answer_check_stage.reorders(cloud_custom) is True
+    assert answer_check_stage.reorders(local_custom) is False
+
+
+def test_egress_notice_supports_gd2_and_cascade_modes():
+    cfg_gd2 = SimpleNamespace(
+        sufficiency_judge="gd2",
+        sufficiency_gd2_consent=True,
+        sufficiency_jev_provider="gemini-decision-2",
+    )
+    assert egress_notice.online_check_on(cfg_gd2) is True
+    assert "Google Gemini Decision 2" in egress_notice.online_check_notice(cfg_gd2)
+
+    cfg_no_consent = SimpleNamespace(
+        sufficiency_judge="laya_gd2_cascade",
+        sufficiency_gd2_consent=False,
+        sufficiency_jev_consent=False,
+    )
+    assert egress_notice.online_check_on(cfg_no_consent) is False
+
+
+def _start_mock_uds_server(sock_path: Path, handler_fn):
+    sock_path.parent.mkdir(parents=True, exist_ok=True)
+    os.chmod(sock_path.parent, 0o700)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(str(sock_path))
+    os.chmod(sock_path, 0o600)
+    srv.listen(4)
+    stop = threading.Event()
+
+    def _loop():
+        srv.settimeout(0.05)
+        while not stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                data = conn.recv(65536)
+                if not data:
+                    continue
+                req = json.loads(data.decode("utf-8").splitlines()[0])
+                resp = handler_fn(req)
+                conn.sendall((json.dumps(resp) + "\n").encode("utf-8"))
+
+    t = threading.Thread(target=_loop, daemon=True)
+    t.start()
+    return srv, stop, t
+
+
+def test_shared_laya_uds_adapter_roundtrip_and_security():
+    import tempfile
+
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="slm_s_") as short_dir:
+        base = Path(short_dir)
+        sock_path = base / "laya" / "worker.sock"
+
+        def _handle(req):
+            if req["op"] == "ping":
+                return {"ok": True, "result": {"pong": True}}
+            if req["op"] == "predict":
+                if len(req["state"]["question"]) > 1000:
+                    return {
+                        "ok": True,
+                        "result": {
+                            "ok": False,
+                            "action": "abstain",
+                            "reason": "ABSTAIN_LOCAL_CAPACITY",
+                            "may_escalate_cloud": False,
+                        },
+                    }
+                return {
+                    "ok": True,
+                    "result": {
+                        "model": "laya-mlx-test",
+                        "answers": {
+                            "m0": {"type": "noul", "noul": 0.89},
+                            "m1": {"type": "noul", "noul": 0.12},
+                        },
+                    },
+                }
+            return {"ok": False, "error": "UNKNOWN"}
+
+        srv, stop, thread = _start_mock_uds_server(sock_path, _handle)
+        try:
+            adapter = SharedLayaUDSAdapter(sock_path, timeout_s=1.0)
+            assert adapter.available() is True
+
+            res = adapter.predict_sufficiency("what port?", ["Port 8080.", "Unrelated."])
+            assert res is not None and res["ok"] is True
+            assert res["probabilities"] == (0.89, 0.12)
+
+            cap = adapter.predict_sufficiency("x" * 1200, ["m0", "m1"], data_classification="restricted")
+            assert cap is not None and cap["ok"] is False
+            assert cap["abstain_local_capacity"] is True
+            assert cap["may_escalate_cloud"] is False
+
+            # Insecure 0644 socket permissions MUST be refused fail-closed!
+            os.chmod(sock_path, 0o644)
+            assert adapter.available() is False
+            os.chmod(sock_path, 0o600)
+        finally:
+            stop.set()
+            srv.close()
+            thread.join(timeout=1.0)
+
+        # Absent socket returns None cleanly
+        assert SharedLayaUDSAdapter(base / "missing.sock").available() is False
+
+
+def test_shared_laya_uds_cross_repo_live_integration_with_decision_layer_worker():
+    """Connect SLM SharedLayaUDSAdapter directly to Decision Layer's real LayaUDSServer."""
+    import hashlib
+    import tempfile
+
+    dl_runtime = (
+        Path(__file__).resolve().parents[3]
+        / "qualixar-jev-decision-layer-v1-staging"
+        / "plugins"
+        / "qualixar-jev-decision-layer"
+        / "runtime"
+    )
+    if not dl_runtime.is_dir():
+        pytest.skip("Decision Layer runtime not colocated in workspace")
+    if str(dl_runtime) not in sys.path:
+        sys.path.insert(0, str(dl_runtime))
+
+    from jev_auto.common import canonical  # noqa: E402
+    from jev_auto.v2.laya_worker import LayaUDSServer  # noqa: E402
+
+    class _FakeBackend:
+        metadata = {"runtime_version": "fake"}
+
+        def __init__(self, cfg):
+            self.cfg = cfg
+
+        def predict(self, state, questions):
+            return {
+                "answers": {k: {"type": "noul", "noul": 0.87 if k == "m0" else 0.11} for k in questions},
+                "model": self.cfg["repository"],
+            }
+
+        def close(self):
+            pass
+
+    # Short resolved private dir under user TMPDIR stays well under macOS 104-byte sun_path limit
+    import shutil
+    home = Path(tempfile.mkdtemp(prefix="slm")).resolve()
+    try:
+        model_dir = home / "m"
+        model_dir.mkdir()
+        (model_dir / "model.safetensors").write_bytes(b"weights" * 256)
+        (model_dir / "config.json").write_text("{}", encoding="utf-8")
+        hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in model_dir.iterdir()}
+        manifest = home / "manifest.json"
+        manifest.write_bytes(canonical({"files": hashes}))
+        manifest.chmod(0o600)
+        cfg = {
+            "model_dir": str(model_dir),
+            "artifact_manifest": str(manifest),
+            "repository": "example/laya-shared",
+            "weight_sha256": hashes["model.safetensors"],
+            "manifest_sha256": hashlib.sha256(manifest.read_bytes()).hexdigest(),
+        }
+        sock_path = home / "l" / "w.sock"
+        with LayaUDSServer(
+            socket_path=sock_path,
+            config=cfg,
+            backend_factory=lambda c: _FakeBackend(c),
+            idle_timeout_seconds=10.0,
+        ):
+            adapter = SharedLayaUDSAdapter(sock_path, timeout_s=2.0)
+            assert adapter.available() is True
+            out = adapter.predict_sufficiency(
+                "What database mode is enabled?",
+                ["SQLite WAL mode is enabled.", "Weather is sunny."],
+                data_classification="restricted",
+            )
+            assert out is not None and out["ok"] is True
+            assert out["probabilities"] == (0.87, 0.11)
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_cascade_shadow_mode_never_alters_verdict_and_blocks_restricted_egress():
+    gd2_calls = []
+
+    class _StubLaya:
+        backend = "laya"
+        may_egress = False
+        ready = True
+
+        def judge(self, _q, _docs):
+            return SufficiencyVerdict(
+                probabilities=(0.45, 0.10),  # uncertain band [0.25, 0.75]
+                threshold=0.60,
+                calibration_id="laya:stub",
+                backend="laya",
+                document_count=2,
+            )
+
+    def _gd2(query, texts):
+        gd2_calls.append((query, texts))
+        return (0.94, 0.03)
+
+    judge = LayaGD2CascadeJudge(
+        laya_judge=_StubLaya(),
+        gd2_evaluator=_gd2,
+        cascade_mode="shadow",
+        consent=True,
+        calibrated=False,
+    )
+    docs = [JudgeDocument(content="Mem A"), JudgeDocument(content="Mem B")]
+
+    # Restricted data NEVER calls GD2 even in uncertain band
+    r_restr = judge.assess("secret key?", docs, data_classification="restricted")
+    assert r_restr.verdict is not None
+    assert r_restr.verdict.insufficient is True
+    assert len(gd2_calls) == 0
+    assert judge.shadow_log[-1].restricted_blocked is True
+
+    # Non-restricted data in shadow mode logs GD2 evaluation WITHOUT altering Laya's verdict!
+    r_shadow = judge.assess("public config?", docs, data_classification="internal-minimized")
+    assert len(gd2_calls) == 1
+    assert r_shadow.verdict is not None
+    assert r_shadow.verdict.backend == "laya"
+    assert r_shadow.verdict.insufficient is True  # Laya's verdict preserved in shadow mode
+    assert judge.shadow_log[-1].disagreed is True
+    assert judge.shadow_log[-1].shadow_only is True
+
+    # Active mode with calibrated=True uses GD2 verdict on uncertain non-restricted
+    active_judge = LayaGD2CascadeJudge(
+        laya_judge=_StubLaya(),
+        gd2_evaluator=_gd2,
+        cascade_mode="active",
+        consent=True,
+        calibrated=True,
+    )
+    r_active = active_judge.assess("public config?", docs, data_classification="internal-minimized")
+    assert r_active.verdict is not None
+    assert r_active.verdict.backend == "laya_gd2_cascade"
+    assert r_active.verdict.insufficient is False
+
+
+def test_178_question_synthetic_shadow_calibration_suite():
+    dataset = build_178_synthetic_calibration_set()
+    assert len(dataset) == 178
+
+    report = run_shadow_calibration_178(dataset)
+    assert report["n"] == 178
+    assert report["restricted_egress_count"] == 0
+    assert report["cascade_correct"] == 178
+    assert report["cascade_accuracy"] == 1.0
+    assert report["meets_95_lcb"] is True
+    assert report["cascade_clopper_pearson_lcb"] >= 0.98
+    assert report["cascade_accuracy"] > report["laya_accuracy"]
+    # Only the 40 borderline + 10 injection items escalated (50/178 = 28.09%)
+    assert report["gd2_escalations"] == 50
+    assert 0.25 <= report["escalation_rate"] <= 0.30
+    assert clopper_pearson_lcb(59, 59, alpha=0.05) >= 0.95

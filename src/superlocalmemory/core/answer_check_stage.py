@@ -210,14 +210,30 @@ def _top_documents(judge: Any, response: Any) -> list[Any]:
     return clean_documents(docs)
 
 
+_EGRESS_LEGACY_BACKENDS = frozenset({"jev", "gd2", "laya_gd2_cascade"})
+
+
+def judge_may_egress(judge: Any) -> bool:
+    """True when ``judge`` may send memory text off-device.
+
+    An explicit boolean ``judge.may_egress`` attribute always wins; legacy
+    judges/test doubles that do not declare ``may_egress`` fall back to
+    known off-device backend names for backward compatibility.
+    """
+    explicit = getattr(judge, "may_egress", None)
+    if isinstance(explicit, bool):
+        return explicit
+    return getattr(judge, "backend", None) in _EGRESS_LEGACY_BACKENDS
+
+
 def _would_send_another_profiles_memory(judge: Any, response: Any,
                                        profile_id: str | None, request: str) -> bool:
-    """Whether the online check would read a memory another profile owns.
+    """Whether an off-device check would read a memory another profile owns.
 
-    Only the hosted backend sends anything; only the memories it would read
-    count — the top three, or the top ``rerank_k`` when it reorders.
+    Only judges with ``may_egress`` send anything; only the memories they would
+    read count — the top three, or the top ``rerank_k`` when they reorder.
     """
-    if profile_id is None or getattr(judge, "backend", None) != "jev":
+    if profile_id is None or not judge_may_egress(judge):
         return False
     if request == REQUEST_FULL and reorders(judge):
         span = getattr(judge, "rerank_k", 0)
@@ -230,12 +246,13 @@ def _would_send_another_profiles_memory(judge: Any, response: Any,
 
 
 def reorders(judge: Any) -> bool:
-    """Only the hosted check, and only when it was built to reorder.
+    """Only an off-device check, and only when it was built to reorder.
 
-    ``is True`` and the backend check are deliberate: a test double, or a
-    local judge that happens to grow the same attribute, never reorders.
+    ``is True`` and the ``judge_may_egress`` check are deliberate: a test
+    double, or a local judge that happens to grow the same attribute, never
+    reorders.
     """
-    return (getattr(judge, "backend", None) == "jev"
+    return (judge_may_egress(judge)
             and getattr(judge, "rerank_enabled", False) is True
             and callable(getattr(judge, "rerank_and_judge", None)))
 

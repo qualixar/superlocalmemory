@@ -108,7 +108,9 @@ _memos_lock = threading.Lock()
 
 
 def remembers(judge: Any) -> bool:
-    """Whether this judge's verdicts are remembered (the on-device check only)."""
+    """Whether this judge's verdicts are remembered (strictly on-device checks only)."""
+    if getattr(judge, "may_egress", None) is True:
+        return False
     return getattr(judge, "backend", None) in _MEMO_BACKENDS
 
 
