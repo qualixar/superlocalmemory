@@ -212,7 +212,7 @@ def extract_context(raw_output):
 
 
 def extract_user_prompt(data):
-    for key in ("prompt", "userPrompt", "userMessage", "message"):
+    for key in ("lastUserInput", "prompt", "userPrompt", "userMessage", "message"):
         val = data.get(key)
         if isinstance(val, str) and val.strip():
             return val.strip()
@@ -326,6 +326,20 @@ def recent_full_start(cwd, current_marker, window=600):
     return False
 
 
+def is_subagent(data, cwd, current_marker):
+    """True when this payload belongs to a child subagent (B15).
+
+    Live Antigravity SessionStart and PreInvocation payloads carry rootConversationId:
+    root chats have rootConversationId == conversationId, while child subagents have
+    rootConversationId != conversationId. Falls back to recent_full_start only when
+    rootConversationId is absent (older hosts)."""
+    root_id = data.get("rootConversationId")
+    conv_id = resolve_session_id(data)
+    if isinstance(root_id, str) and root_id.strip() and conv_id:
+        return root_id.strip() != conv_id
+    return recent_full_start(cwd, current_marker)
+
+
 def already_past_first_turn(data):
     """True when this conversation already has prior turns (prevents duplicate init)."""
     inv = data.get("invocationNum")
@@ -435,7 +449,7 @@ def main():
             if marker and marker.exists():
                 print(json.dumps({"injectSteps": []}))
                 return
-            lite = recent_full_start(cwd, marker)
+            lite = is_subagent(data, cwd, marker)
             if lite:
                 enriched["lite"] = True
             mandate_rc, mandate_raw = slm_exec("mandate", enriched, timeout=6, deadline=init_deadline)

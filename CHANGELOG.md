@@ -5,6 +5,12 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.45] - 2026-12-19
+
+### Fixed
+- **Native Antigravity subagent detection & prompt extraction (B15).** Updated `antigravity_hook_adapter.py` (`scripts/build-antigravity-plugin.mjs`) to detect child subagents deterministically via Antigravity's native `rootConversationId != conversationId` field (falling back to the 600 s `recent_full_start` heuristic only when `rootConversationId` is absent), preventing back-to-back root chats from being falsely downgraded to lite starts. Also added `"lastUserInput"` first in `extract_user_prompt` so Antigravity's native prompt field reaches `slm hook start` and `auto_recall`.
+- **Config golden test.** Updated `tests/test_core/data/config_three_way_golden.json` for the four `sufficiency_cascade_*` fields added in `7e6b4d93a`.
+
 ## [4.2.44] - 2026-12-18
 
 ### Changed

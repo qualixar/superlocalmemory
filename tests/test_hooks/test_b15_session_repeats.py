@@ -100,6 +100,28 @@ def test_a_lite_start_does_not_extend_the_window(tmp_path, monkeypatch):
     assert agy.recent_full_start("/work/repo", other) is False
 
 
+def test_native_root_conversation_id_identifies_subagents_over_time_window(tmp_path, monkeypatch):
+    agy = _adapter()
+    monkeypatch.setenv("SLM_DATA_DIR", str(tmp_path))
+    first = agy.lifecycle_marker({"conversationId": "root-1"})
+    agy.write_marker(first, "/work/repo", full=True)
+
+    # Child subagent: rootConversationId != conversationId -> always lite
+    sub_payload = {"conversationId": "sub-1", "rootConversationId": "root-1"}
+    assert agy.is_subagent(sub_payload, "/work/other", agy.lifecycle_marker(sub_payload)) is True
+
+    # Separate root chat opened right after in same folder: rootConversationId == conversationId -> full!
+    root2_payload = {"conversationId": "root-2", "rootConversationId": "root-2"}
+    assert agy.is_subagent(root2_payload, "/work/repo", agy.lifecycle_marker(root2_payload)) is False
+
+    # Legacy payload without rootConversationId -> falls back to recent_full_start
+    legacy_payload = {"conversationId": "legacy-2"}
+    assert agy.is_subagent(legacy_payload, "/work/repo", agy.lifecycle_marker(legacy_payload)) is True
+
+    # Antigravity sends prompt in lastUserInput
+    assert agy.extract_user_prompt({"lastUserInput": "fix pytest in retrieval"}) == "fix pytest in retrieval"
+
+
 def test_builder_template_carries_the_same_functions():
     text = BUILDER.read_text(encoding="utf-8")
-    assert "def recent_full_start" in text and "def write_marker" in text
+    assert "def recent_full_start" in text and "def write_marker" in text and "def is_subagent" in text

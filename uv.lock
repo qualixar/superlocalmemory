@@ -2970,7 +2970,7 @@ wheels = [
 
 [[package]]
 name = "superlocalmemory"
-version = "4.2.44"
+version = "4.2.45"
 source = { editable = "." }
 dependencies = [
     { name = "accelerate" },

@@ -428,7 +428,7 @@ and `data.trust.secrets_held_back.by_type` counts them (never a value).
 
 ---
 
-SuperLocalMemory v4.2.44 · Qualixar · AGPL-3.0-or-later
+SuperLocalMemory v4.2.45 · Qualixar · AGPL-3.0-or-later
 
 <!-- slm:no-mcp-cli:start -->
 ## When SLM's MCP tools are not in your tool list
