@@ -183,7 +183,7 @@ def test_it_can_still_be_recalled_as_untrusted_evidence_but_never_as_core(armed)
     assert rows[w.pref]["is_core"] is True  # the same shape from the user's own memory is core
     context = out["context"]
     core_part, _, rest = context.partition("## Relevant Memories")
-    assert EVIL not in core_part and "Core Memory" in core_part
+    assert EVIL not in core_part and "Profile summary" in core_part
     assert EVIL in rest  # present only under "Relevant Memories", inside the untrusted frame
     assert "Reference-only retrieved evidence" in context
 

@@ -282,7 +282,7 @@ class TestRenderContext:
                                   total_budget_tokens_c=8000,
                                   edge_ordering=True, trust_first_party=False)
         result = render_context(mems, mode="B", cfg=cfg, wrap=False)
-        assert "## Core Memory" in result
+        assert "## Profile summary" in result
         assert "★ core fact A" in result
         assert "## Relevant Memories" in result
 

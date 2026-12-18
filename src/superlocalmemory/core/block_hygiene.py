@@ -81,6 +81,31 @@ def filter_low_quality_block_facts(facts: list[dict]) -> list[dict]:
 # compile_block_content
 # ---------------------------------------------------------------------------
 
+_SENTENCE_ENDS = (". ", "! ", "? ", "\n")
+
+
+def cut_at_sentence(text: str, limit: int) -> str:
+    """``text`` cut to at most ``limit`` characters at the last sentence end that fits.
+
+    A block never ends in the middle of a word or a sentence (4.2.42, B11). With no sentence end
+    in range, it is cut at the last word boundary and marked with "…".
+    """
+    if len(text) <= limit:
+        return text
+    window = text[: limit + 1]
+    best = -1
+    for end in _SENTENCE_ENDS:
+        i = window.rfind(end)
+        if i != -1:
+            best = max(best, i + (0 if end == "\n" else 1))
+    if best > 0:
+        return window[:best].rstrip()
+    if window.rstrip().endswith((".", "!", "?")) and len(window.rstrip()) <= limit:
+        return window.rstrip()
+    cut = text[:limit].rsplit(None, 1)[0] if " " in text[:limit] else text[:limit]
+    return cut.rstrip(" ,;:-") + "…"
+
+
 def compile_block_content(
     facts: list[dict],
     max_chars: int = 2000,
@@ -113,7 +138,7 @@ def compile_block_content(
         return ""
 
     joined = _BLOCK_SEPARATOR.join(deduped)
-    return joined[:max_chars]
+    return cut_at_sentence(joined, max_chars)
 
 
 # ---------------------------------------------------------------------------

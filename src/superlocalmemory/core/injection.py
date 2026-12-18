@@ -531,7 +531,7 @@ def render_context(
         parts.extend(f"- {sanitize_untrusted_content(n)}" for n in notes)
         parts.append("")
     if core:
-        parts.append("## Core Memory (pinned, high-value)")
+        parts.append("## Profile summary")
         for m in core:
             parts.append(
                 f"- ★ {shown(m)}{provenance(m)}"

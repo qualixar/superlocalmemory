@@ -149,7 +149,7 @@ class TestConsolidationEngine:
         # 'default' profile exists (created by schema) but has no facts
         result = engine.consolidate("default")
         assert result["success"] is True
-        assert result["blocks"]["blocks_compiled"] == 5  # 5 block types
+        assert result["blocks"]["blocks_compiled"] == 4  # 4.2.42 (B11): no project, no project_context
 
     def test_consolidation_does_not_delete_facts(
         self, engine: ConsolidationEngine, tmp_db: DatabaseManager,
@@ -188,19 +188,19 @@ class TestConsolidationModeA:
     def test_compile_mode_a_produces_5_blocks(
         self, engine: ConsolidationEngine, tmp_db: DatabaseManager,
     ) -> None:
-        """Mode A compilation creates all 5 block types."""
+        """Mode A compiles 4 block types without a project (5 with one: 4.2.42, B11)."""
         _seed_facts(tmp_db, "default", 5)
         result = engine.compile_core_blocks_mode_a("default")
 
-        assert result["blocks_compiled"] == 5
+        assert result["blocks_compiled"] == 4
         assert result["mode"] == "rules"
 
         blocks = tmp_db.get_core_blocks("default")
         types = {b["block_type"] for b in blocks}
         assert types == {
-            "user_profile", "project_context", "behavioral_patterns",
+            "user_profile", "behavioral_patterns",
             "active_decisions", "learned_preferences",
-        }
+        }  # project_context needs a project (B11)
 
     def test_user_profile_uses_semantic_opinion(
         self, engine: ConsolidationEngine, tmp_db: DatabaseManager,
@@ -496,8 +496,8 @@ class TestConsolidationIdempotent:
 
         # Content should be identical
         assert contents_first == contents_second
-        # Should still have exactly 5 blocks
-        assert len(blocks_second) == 5
+        # Should still have exactly 4 blocks (no project, B11)
+        assert len(blocks_second) == 4
 
     def test_double_block_compilation_identical(
         self, engine: ConsolidationEngine, tmp_db: DatabaseManager,

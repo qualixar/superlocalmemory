@@ -48,7 +48,8 @@ _SOURCE = ("CASE WHEN json_valid(bm.metadata_json) "
 #: True for a fact (alias ``f``) that may not be a source: flagged bookkeeping,
 #: or derived from a captured prompt.
 _NOT_A_SOURCE = (
-    "(COALESCE(f.non_answer, 0) = 1 OR EXISTS (SELECT 1 FROM memories bm "
+    "(COALESCE(f.non_answer, 0) = 1 OR COALESCE(f.memory_kind, '') = 'run_log' "
+    "OR EXISTS (SELECT 1 FROM memories bm "
     f"WHERE bm.memory_id = f.memory_id AND COALESCE({_SOURCE}, '') = ?))"
 )
 

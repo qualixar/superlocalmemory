@@ -6097,7 +6097,9 @@ def cmd_reap(args: Namespace) -> None:
 
 #: 4.2.14: compiled for the dashboard and soft prompts, never put in a session:
 #: "time_of_day: hour_21", "query_type: general" are telemetry, not memory.
-_BLOCKS_NOT_FOR_SESSIONS = frozenset({"behavioral_patterns"})
+#: ``project_context`` is not here for a session: it is compiled for one project at a time (4.2.42,
+#: B11) and the stored block has no project to compare with the session's, so it is not shown.
+_BLOCKS_NOT_FOR_SESSIONS = frozenset({"behavioral_patterns", "project_context"})
 
 
 def _jev_session_order(args: Namespace, config: object, rows: list) -> list:

@@ -376,7 +376,9 @@ class ConsolidationEngine:
             return self.compile_core_blocks_mode_a(profile_id)
         return self._compile_core_blocks_llm(profile_id)
 
-    def compile_core_blocks_mode_a(self, profile_id: str) -> dict[str, Any]:
+    def compile_core_blocks_mode_a(
+        self, profile_id: str, skip: frozenset[str] = frozenset(), project: str | None = None,
+    ) -> dict[str, Any]:
         """Mode A: populate Core Memory blocks without LLM (L3 fix).
 
         Rules-based compilation:
@@ -385,53 +387,62 @@ class ConsolidationEngine:
           - behavioral_patterns: top-5 patterns by confidence
           - active_decisions: facts with signal_type='decision', min access
           - learned_preferences: opinion facts with confidence >= threshold
+
+        ``skip`` names block types not to compile (the LLM wrote them, B12); ``project`` is the
+        one project ``project_context`` is compiled for (no project, no such block, B11).
         """
         blocks_compiled = 0
         block_limit = self._consolidation_config.block_char_limit
 
         # 1. user_profile: top semantic/opinion facts by access
-        user_facts = self._get_top_facts(
-            profile_id,
-            fact_types=["semantic", "opinion"],
-            sort_by="access_count",
-            limit=5,
-        )
-        self._store_core_block(
-            profile_id, "user_profile",
-            self._facts_to_content(user_facts, block_limit),
-            [f["fact_id"] for f in user_facts],
-        )
-        blocks_compiled += 1
+        if "user_profile" not in skip:
+            user_facts = self._get_top_facts(
+                profile_id,
+                fact_types=["semantic", "opinion"],
+                sort_by="access_count",
+                limit=5,
+            )
+            self._store_core_block(
+                profile_id, "user_profile",
+                self._facts_to_content(user_facts, block_limit),
+                [f["fact_id"] for f in user_facts],
+            )
+            blocks_compiled += 1
 
-        # 2. project_context: top episodic facts by recency
-        project_facts = self._get_top_facts(
-            profile_id,
-            fact_types=["episodic"],
-            sort_by="recency",
-            limit=5,
-        )
-        self._store_core_block(
-            profile_id, "project_context",
-            self._facts_to_content(project_facts, block_limit),
-            [f["fact_id"] for f in project_facts],
-        )
-        blocks_compiled += 1
+        # 2. project_context: top episodic facts by recency, of ONE project (4.2.42, B11).
+        # With no project there is nothing to compile: a profile-wide "project" block was the
+        # same list in every repository.
+        if project and "project_context" not in skip:
+            project_facts = self._get_top_facts(
+                profile_id,
+                fact_types=["episodic"],
+                sort_by="recency",
+                limit=5,
+                project=project,
+            )
+            self._store_core_block(
+                profile_id, "project_context",
+                self._facts_to_content(project_facts, block_limit),
+                [f["fact_id"] for f in project_facts],
+            )
+            blocks_compiled += 1
 
         # 3. behavioral_patterns: from behavioral store
-        pattern_content = self._compile_behavioral_block(
-            profile_id, block_limit,
-        )
-        self._store_core_block(
-            profile_id, "behavioral_patterns",
-            pattern_content,
-            [],
-        )
-        blocks_compiled += 1
+        if "behavioral_patterns" not in skip:
+            pattern_content = self._compile_behavioral_block(
+                profile_id, block_limit,
+            )
+            self._store_core_block(
+                profile_id, "behavioral_patterns",
+                pattern_content,
+                [],
+            )
+            blocks_compiled += 1
 
         # 4. active_decisions: signal_type='decision' with min access
         # CRITICAL: uses signal_type NOT fact_type (HIGH-2 fix)
         not_prompt, not_prompt_params = source_filter(self._db, core=True)
-        decision_facts = self._db.execute(
+        decision_facts = [] if "active_decisions" in skip else self._db.execute(
             "SELECT f.fact_id, f.content FROM atomic_facts f "
             "LEFT JOIN fact_access_log a ON f.fact_id = a.fact_id "
             "WHERE f.profile_id = ? AND f.signal_type = 'decision' "
@@ -443,15 +454,16 @@ class ConsolidationEngine:
              5 * OVERSAMPLE),
         )
         decision_facts = keep_sources(decision_facts or [], 5)
-        self._store_core_block(
-            profile_id, "active_decisions",
-            self._rows_to_content(decision_facts, block_limit),
-            [dict(f)["fact_id"] for f in (decision_facts or [])],
-        )
-        blocks_compiled += 1
+        if "active_decisions" not in skip:
+            self._store_core_block(
+                profile_id, "active_decisions",
+                self._rows_to_content(decision_facts, block_limit),
+                [dict(f)["fact_id"] for f in (decision_facts or [])],
+            )
+            blocks_compiled += 1
 
         # 5. learned_preferences: opinion facts with high confidence
-        pref_facts = self._db.execute(
+        pref_facts = [] if "learned_preferences" in skip else self._db.execute(
             "SELECT f.fact_id, f.content FROM atomic_facts f "
             "WHERE f.profile_id = ? AND f.fact_type = 'opinion' "
             "AND f.confidence >= ? AND f.lifecycle = 'active'" + not_prompt + " "
@@ -460,33 +472,37 @@ class ConsolidationEngine:
              5 * OVERSAMPLE),
         )
         pref_facts = keep_sources(pref_facts or [], 5)
-        self._store_core_block(
-            profile_id, "learned_preferences",
-            self._rows_to_content(pref_facts, block_limit),
-            [dict(f)["fact_id"] for f in (pref_facts or [])],
-        )
-        blocks_compiled += 1
+        if "learned_preferences" not in skip:
+            self._store_core_block(
+                profile_id, "learned_preferences",
+                self._rows_to_content(pref_facts, block_limit),
+                [dict(f)["fact_id"] for f in (pref_facts or [])],
+            )
+            blocks_compiled += 1
 
         return {"blocks_compiled": blocks_compiled, "mode": "rules"}
 
-    def _compile_core_blocks_llm(self, profile_id: str) -> dict[str, Any]:
+    def _compile_core_blocks_llm(self, profile_id: str, project: str | None = None) -> dict[str, Any]:
         """Mode B/C: LLM-assisted Core Memory block compilation.
 
         Falls back to Mode A rules if LLM fails (Rule 19).
         """
         if self._summarizer is None:
-            return self.compile_core_blocks_mode_a(profile_id)
+            return self.compile_core_blocks_mode_a(profile_id, project=project)
 
         try:
-            blocks_compiled = 0
+            llm_types: set[str] = set()
 
             for block_type, fact_types in [
                 ("user_profile", ["semantic", "opinion"]),
                 ("project_context", ["episodic"]),
             ]:
+                if block_type == "project_context" and not project:
+                    continue  # B11: no project, no project block
                 facts = self._get_top_facts(
                     profile_id, fact_types=fact_types,
                     sort_by="access_count", limit=8,
+                    project=project if block_type == "project_context" else None,
                 )
                 if facts:
                     fact_dicts = [
@@ -499,16 +515,18 @@ class ConsolidationEngine:
                         [f["fact_id"] for f in facts],
                         compiled_by="llm",
                     )
-                    blocks_compiled += 1
+                    llm_types.add(block_type)
 
-            # Behavioral, decisions, preferences still rules-based
-            mode_a_result = self.compile_core_blocks_mode_a(profile_id)
-            blocks_compiled += mode_a_result.get("blocks_compiled", 0)
+            # Behavioral, decisions, preferences still rules-based. B12: Mode A skips the blocks
+            # the LLM just wrote (it used to overwrite all of them with rules).
+            mode_a_result = self.compile_core_blocks_mode_a(
+                profile_id, skip=frozenset(llm_types), project=project)
+            blocks_compiled = len(llm_types) + mode_a_result.get("blocks_compiled", 0)
 
             return {"blocks_compiled": blocks_compiled, "mode": "llm"}
         except Exception:
             # Fallback to Mode A (Rule 19)
-            return self.compile_core_blocks_mode_a(profile_id)
+            return self.compile_core_blocks_mode_a(profile_id, project=project)
 
     # ------------------------------------------------------------------
     # Step 3: Auto-Promote
@@ -897,11 +915,17 @@ class ConsolidationEngine:
         fact_types: list[str],
         sort_by: str = "access_count",
         limit: int = 5,
+        project: str | None = None,
     ) -> list[dict]:
-        """Get top facts by type and sort criteria."""
+        """Get top facts by type and sort criteria; of one ``project`` when given (B11)."""
         type_placeholders = ",".join("?" * len(fact_types))
-        # 4.2.14: never a captured prompt or bookkeeping (core/block_sources).
+        # 4.2.14: never a captured prompt or bookkeeping (core/block_sources); 4.2.42: never a run log.
         not_prompt, not_prompt_params = source_filter(self._db, core=True)
+        if project:
+            not_prompt += (" AND f.memory_id IN (SELECT memory_id FROM memories WHERE "
+                           "json_valid(metadata_json) AND json_extract(metadata_json, "
+                           "'$.project') = ?)")
+            not_prompt_params = (*not_prompt_params, project)
 
         if sort_by == "recency":
             query = (

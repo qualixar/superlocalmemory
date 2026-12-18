@@ -38,7 +38,7 @@ def _save(db, content: str, fact_type: FactType, *, meta: dict | None = None,
           created: str = "2026-11-01T10:00:00+00:00", confidence: float = 0.9,
           accesses: int = 0) -> str:
     memory_id = db.store_memory(MemoryRecord(profile_id=PID, content=content,
-                                             metadata=meta or {}))
+                                             metadata={"project": "p", **(meta or {})}))
     fact = AtomicFact(profile_id=PID, memory_id=memory_id, content=content,
                       fact_type=fact_type, created_at=created, confidence=confidence)
     fact_id = agent_stores(db, fact)
@@ -51,7 +51,7 @@ def _save(db, content: str, fact_type: FactType, *, meta: dict | None = None,
 
 def _blocks(db) -> dict[str, str]:
     engine = ConsolidationEngine(db, ConsolidationConfig())
-    engine.compile_core_blocks_mode_a(PID)
+    engine.compile_core_blocks_mode_a(PID, project="p")  # B11: project_context is per project
     rows = db.execute("SELECT block_type, content FROM core_memory_blocks WHERE profile_id=?",
                       (PID,))
     return {r["block_type"]: r["content"] for r in rows}
