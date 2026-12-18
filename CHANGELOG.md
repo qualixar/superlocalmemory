@@ -5,6 +5,28 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.42] - 2026-12-18
+
+Session start and `session_init` now put in an agent's context only what is about the prompt, in a size that is capped. On a copy of the author's store the hook block went from 8,834 bytes (21 memory lines, 4 source-changed lines) to 1,043 bytes; the `session_init` fixture went from 41,857 bytes to at most 6,000.
+
+### Behaviour changes
+- **SessionStart without a prompt no longer injects dynamic memories.** Only the profile summary is shown. The hook sends the cleaned prompt on stdin (`slm session-context --query-stdin`); the folder name is never a query.
+- **A real relevance score (B1, B2, B8, B9).** Memories are chosen by raw cosine or keyword coverage, not by the rank score (which was never below 0.5). A memory must reach its floor (`relevance_floor_sem` 0.65, `relevance_floor_lex` 0.50) and be within 0.10 of the best of its kind. The old `relevance_threshold` setting is ignored, with one warning.
+- **Budgets (B5, B6).** The hook block is at most 1,500 bytes and 3 memories, each cut at a word. `session_init` sends at most 4,000 bytes of context and 8 rows (1,920 bytes), and a fact's text once.
+- **Standing rules (B7).** At most 3 rules and 2 decisions, and only those about the prompt.
+- **No pin loop (B10).** How often a memory was shown no longer makes it a core memory.
+- **Profile summary (B11, B12).** The block header is now "Profile summary" (was "Core Memory (pinned, high-value)"). `project_context` is compiled for one project only and is no longer shown at session start. Mode A no longer overwrites blocks the LLM wrote.
+- **Projects (B14).** Only a git repository is a project; home and parent folders are not.
+- **One stale line (B15).** "N files changed since saved memories; run slm stale to list" replaces one line per file. A second start in the same folder within 600 s is a short start.
+
+### Added
+- **`run_log` memory kind (B13)** for what an agent run leaves behind; never injected, never assigned by a model. `slm run-log-relabel [--dry-run|--down]` marks existing run logs (reversible). `slm remember --project`.
+- **`slm stale`**, **`scripts/relevance_check.py`** and **`scripts/measure_injection.py`** (B3, SLM-PROVE).
+
+### Known limits
+- Keyword coverage alone has low recall on chat prompts (pair recall 0.07 at the 0.50 floor on a 20-prompt check); the semantic floor (0.65) was not measured.
+- No subagent flag was found in the Antigravity payload; the short start uses a time rule.
+
 ## [4.2.41] - 2026-12-17
 
 ### Added
