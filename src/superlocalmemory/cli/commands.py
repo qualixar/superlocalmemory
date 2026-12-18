@@ -5391,7 +5391,7 @@ def cmd_session_context(args: Namespace) -> None:
             pass
         # 4.2.42 B1/B2: only memories that are about the prompt (a real relevance, not a
         # rank); no usable prompt, no dynamic memories.
-        fact_mems = _gate_session_facts(db_path, _session_query(args), fact_mems)
+        fact_mems = _gate_session_facts(db_path, _session_query(args), fact_mems, config)
 
         if not core_mems and not fact_mems:
             return
@@ -5466,7 +5466,7 @@ def _session_query(args) -> str:
     return clean_query(raw)
 
 
-def _gate_session_facts(db_path, query: str, fact_mems: list) -> list:
+def _gate_session_facts(db_path, query: str, fact_mems: list, config=None) -> list:
     """``fact_mems`` ``(role, InjectableMemory)`` kept by the relevance gate, each carrying its
     ``rel``; sorted by relevance. Empty when the query is empty or nothing is relevant."""
     import dataclasses
@@ -5488,7 +5488,14 @@ def _gate_session_facts(db_path, query: str, fact_mems: list) -> list:
     for row, rel in kept:
         role, mem = fact_mems[int(row["_i"])]
         out.append((role, dataclasses.replace(mem, rel=rel.rel, score_kind=KIND_LEX)))
-    return out
+    # 4.2.17: Jev orders them when the person chose Jev reordering (order only, else unchanged).
+    from superlocalmemory.core.session_jev import jev_order
+
+    try:
+        return list(jev_order(query, out, lambda item: item[1].content,
+                              getattr(config, "retrieval", None)))
+    except Exception:  # noqa: BLE001 - ordering must never fail the start
+        return out
 
 
 def _stamp_taint(mems: list, db_path: object) -> list:
@@ -5568,7 +5575,7 @@ def _session_recent_fill(args, config, db_path, pid, max_age, have, ws) -> list:
             and (not ws.keys or sb.relation(r["project"], ws) is not False)]
     # 4.2.17: Jev orders them when the person chose Jev reordering
     # (core/session_jev: order only, 1.5 s budget, else unchanged).
-    rows = _jev_session_order(args, config, keep_sources(rows, room))
+    rows = keep_sources(rows, room)  # Jev orders after the relevance gate (_gate_session_facts)
     return [("recent", _injectable_row(r)) for r in rows]
 
 

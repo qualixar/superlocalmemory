@@ -15,6 +15,12 @@ import pytest
 from superlocalmemory.core import session_brief as sb
 from superlocalmemory.core.block_sources import current_filter, keep_sources, source_filter
 
+@pytest.fixture(autouse=True)
+def _tmp_is_a_repository(tmp_path):
+    """4.2.42 (B14): only a git repository is a project; the temp folder stands in for one."""
+    (tmp_path / ".git").mkdir(exist_ok=True)
+
+
 # ---- the workspace (git faked) ---------------------------------------------
 
 
@@ -303,13 +309,17 @@ def test_the_session_start_shows_this_project_and_never_anothers(cli_store, tmp_
     _save(cli_store, "Billing retries a failed charge three times.", project="billing",
           importance=0.99)
     _save(cli_store, "Varun prefers prose over bullet lists.", importance=0.9)
-    cmd_session_context(Namespace(json=False, full=False, query="shop", max_age_days=0,
-                                  project_dir=str(shop)))
+    # 4.2.42 (B1): memories are chosen by the prompt, so each prompt asks for its own.
+    cmd_session_context(Namespace(json=False, full=False, max_age_days=0, project_dir=str(shop),
+                                  query="how are the prices stored in the shop"))
     out = capsys.readouterr().out
     assert "## This project\n- [project] shop" in out
-    assert "stored in cents" in out and "prose over bullet" in out
-    assert "Billing retries" not in out
+    assert "stored in cents" in out and "Billing retries" not in out
     assert out.index("## This project") < out.index("stored in cents")
+    cmd_session_context(Namespace(json=False, full=False, max_age_days=0, project_dir=str(shop),
+                                  query="what does Varun prefer, prose over bullet lists"))
+    out = capsys.readouterr().out
+    assert "prose over bullet" in out and "Billing retries" not in out
 
 
 def test_render_shows_notes_first_sanitised_and_a_core_block_once() -> None:

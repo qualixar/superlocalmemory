@@ -118,6 +118,29 @@ def _repository(root: str, run: Callable, timeout: float) -> str:
     return os.path.dirname(os.path.normpath(path))
 
 
+def resolve_project(cwd) -> str | None:
+    """The project name for a folder: its git repository's, else None (4.2.42, gate maths B14).
+
+    Home, a parent of repositories, and a folder in no repository are not projects; a subfolder
+    of a repository (or a worktree, whose ``.git`` is a file) is that repository's project.
+    """
+    from pathlib import Path
+
+    try:
+        here = Path(cwd).expanduser().resolve()
+        home = Path.home().resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if here == home:
+        return None
+    for folder in (here, *here.parents):
+        if folder == home or folder == folder.parent:
+            return None
+        if (folder / ".git").exists():
+            return folder.name or None
+    return None
+
+
 def read_workspace(project_dir: str, *, run: Callable = subprocess.run,
                    timeout_s: float = GIT_TIMEOUT_S) -> Workspace:
     """Where the agent is. A home directory or filesystem root is no project."""
@@ -126,6 +149,8 @@ def read_workspace(project_dir: str, *, run: Callable = subprocess.run,
                                               os.path.sep}:
         return Workspace()
     folder = project_name(root) or ""
+    if os.path.isdir(root) and resolve_project(root) is None:
+        return Workspace()  # no repository, no project: no project memories, no stale-file notes
     if not os.path.isdir(root):
         return Workspace(root, folder, _keys(folder), folder)
     repo = project_name(_repository(root, run, timeout_s)) or folder
@@ -424,4 +449,4 @@ def build(conn, pid: str, ws: Workspace, source: tuple[str, tuple], current: str
 
 __all__ = ["Brief", "GIT_TIMEOUT_S", "HERE_MEMORIES", "NOTES_MAX", "SUMMARIES_MAX", "TERMS_MAX", "TOUCHED_MAX",
            "Workspace", "build", "disputes_here", "fts_query", "last_sessions", "mix", "notes",
-           "distinct", "read_workspace", "relation", "saved_here", "stale_here", "terms"]
+           "distinct", "read_workspace", "relation", "resolve_project", "saved_here", "stale_here", "terms"]

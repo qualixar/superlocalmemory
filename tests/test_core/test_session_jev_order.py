@@ -96,6 +96,7 @@ def test_the_hook_path_orders_its_memories_with_the_project_query(tmp_path, monk
     from superlocalmemory.storage.models import AtomicFact, FactType, MemoryRecord
 
     monkeypatch.setenv("SLM_DATA_DIR", str(tmp_path))
+    (tmp_path / "billing-api" / ".git").mkdir(parents=True)  # B14: a repository is a project
     monkeypatch.setenv("CLAUDE_PROJECT_DIR", str(tmp_path / "billing-api"))
     (tmp_path / "config.json").write_text(json.dumps({"mode": "a"}), encoding="utf-8")
     db = DatabaseManager(tmp_path / "memory.db")
@@ -106,16 +107,14 @@ def test_the_hook_path_orders_its_memories_with_the_project_query(tmp_path, monk
                                  fact_type=FactType.SEMANTIC, importance=0.5 - i / 10))
     judge = _Judge(order=(1, 0))
     monkeypatch.setattr(session_jev, "_default_judge", lambda cfg, t: judge)
-    cmd_session_context(Namespace(json=False, full=False, query="", max_age_days=0))
+    # 4.2.42 (B1/B4): memories are chosen by the prompt; the prompt is also what Jev orders by.
+    query = "decision caching billing"
+    cmd_session_context(Namespace(json=False, full=False, query=query, max_age_days=0))
     out = capsys.readouterr().out
-    assert judge.calls and judge.calls[0][0] == "project context billing-api"
+    assert judge.calls and judge.calls[0][0] == query
     assert out.index("about billing") < out.index("about caching")
 
-    # What the hooks actually run: `slm session-context <folder name>`.
+    # No usable prompt: no dynamic memories, so nothing to order.
     judge.calls.clear()
-    cmd_session_context(Namespace(json=False, full=False, query="billing-api", max_age_days=0))
-    assert judge.calls[0][0] == "project context billing-api"
-    judge.calls.clear()
-    cmd_session_context(Namespace(json=False, full=False, query="what did we decide on billing",
-                                  max_age_days=0))
-    assert judge.calls[0][0] == "what did we decide on billing"
+    cmd_session_context(Namespace(json=False, full=False, query="", max_age_days=0))
+    assert not judge.calls and "about billing" not in capsys.readouterr().out
