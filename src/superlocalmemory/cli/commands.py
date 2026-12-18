@@ -5371,7 +5371,7 @@ def cmd_session_context(args: Namespace) -> None:
                 content = f"[{r['block_type']}] {r['content']}"
                 core_mems.append(InjectableMemory(
                     content=content, score=1.0, fact_id="",
-                    importance=1.0, access_count=10,
+                    importance=1.0, access_count=0,  # a compiled block: pinned by structure (B10)
                     pinned=True,
                 ))
         except sqlite3.OperationalError:

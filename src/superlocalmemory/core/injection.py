@@ -311,8 +311,9 @@ def select_core_block(mems: list[InjectableMemory], cfg) -> list[InjectableMemor
     """Auto-derive the Core Memory Block (Letta pattern, v3.4.65).
 
     Qualify: explicitly pinned facts ALWAYS qualify (Q3), then
-    importance >= core_block_importance_min OR
-    access_count >= core_block_min_access_count.
+    importance >= core_block_importance_min. 4.2.42 (gate maths B10): how often a memory was
+    shown or read (``access_count``) no longer qualifies it: that made what is shown today
+    more likely to be shown tomorrow. ``core_block_min_access_count`` is still read, unused.
     Cap by core_block_max_facts and core_block_max_tokens.
     Marks is_core=True on chosen memories.
     """
@@ -320,7 +321,6 @@ def select_core_block(mems: list[InjectableMemory], cfg) -> list[InjectableMemor
         return []
 
     min_imp = _default_core_block_importance_min(cfg)
-    min_acc = _default_core_block_min_access_count(cfg)
 
     cands = [
         m for m in mems
@@ -328,7 +328,6 @@ def select_core_block(mems: list[InjectableMemory], cfg) -> list[InjectableMemor
         and (
             m.pinned
             or m.importance >= min_imp
-            or m.access_count >= min_acc
         )
     ]
     cands = _firewall_core(cands)

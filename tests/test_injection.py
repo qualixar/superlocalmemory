@@ -127,7 +127,8 @@ class TestSelectCoreBlock:
         assert core[0].fact_id == "f1"
         assert core[0].is_core
 
-    def test_qualifies_by_access_count(self):
+    def test_access_count_no_longer_qualifies(self):
+        """4.2.42 (B10): being shown often must not make a memory core (no Matthew effect)."""
         mems = [
             _trusted("frequently used", 0.5, "f1", access_count=10),
             _trusted("rarely used", 0.5, "f2", access_count=1),
@@ -135,9 +136,7 @@ class TestSelectCoreBlock:
         cfg = FakeInjectionConfig(core_block_enabled=True, core_block_importance_min=0.9,
                                   core_block_min_access_count=5,
                                   core_block_max_facts=5, core_block_max_tokens=1000)
-        core = select_core_block(mems, cfg)
-        assert len(core) == 1
-        assert core[0].fact_id == "f1"
+        assert select_core_block(mems, cfg) == []
 
     def test_pinned_first(self):
         mems = [
