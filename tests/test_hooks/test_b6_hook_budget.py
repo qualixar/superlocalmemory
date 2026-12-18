@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 from argparse import Namespace
 
-from superlocalmemory.core import injection as inj
 from superlocalmemory.core.injection import InjectableMemory, render_context
 
 QUERY = "fix the failing pytest in retrieval"

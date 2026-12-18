@@ -6,13 +6,13 @@ from __future__ import annotations
 
 from unittest.mock import MagicMock
 
-from superlocalmemory.core.config import ConsolidationConfig
-from superlocalmemory.core.consolidation_engine import ConsolidationEngine
-from superlocalmemory.storage.models import AtomicFact, FactType, MemoryRecord
+import pytest
 from tests.helpers.agent_rule import agent_stores, firewall_on  # noqa: F401
 from tests.test_core.test_coverage_backfill import _db
 
-import pytest
+from superlocalmemory.core.config import ConsolidationConfig
+from superlocalmemory.core.consolidation_engine import ConsolidationEngine
+from superlocalmemory.storage.models import AtomicFact, FactType, MemoryRecord
 
 pytestmark = pytest.mark.usefixtures("firewall_on")  # facts are saved as an agent saves them
 

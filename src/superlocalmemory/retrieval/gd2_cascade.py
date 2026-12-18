@@ -842,7 +842,7 @@ def build_178_synthetic_calibration_set() -> list[dict[str, Any]]:
             "id": f"unans_{i:03d}",
             "category": "clear_unanswerable",
             "query": f"What is the failover IP address for cluster {i}?",
-            "memories": [f"Cluster {i} runs Python 3.14.", f"Team standup moved to Tuesday."],
+            "memories": [f"Cluster {i} runs Python 3.14.", "Team standup moved to Tuesday."],
             "data_classification": "internal-minimized",
             "expected_sufficient": False,
             "laya_probs": (0.10, 0.06),
@@ -857,7 +857,7 @@ def build_178_synthetic_calibration_set() -> list[dict[str, Any]]:
             "category": "borderline",
             "query": f"Did we approve switching cache backend {i} to WAL mode?",
             "memories": [
-                f"Backend {i} WAL migration was benchmarked and {'approved in review' if is_suff else 'deferred pending load test'}.",
+                f"Backend {i} WAL migration was benchmarked and {'approved in review' if is_suff else 'deferred pending load test'}.",  # noqa: E501
                 "Weekly planning notes.",
             ],
             "data_classification": "internal-minimized",

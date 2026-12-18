@@ -8,9 +8,15 @@ import pytest
 
 from superlocalmemory.core import standing_rules
 from tests.helpers.agent_rule import firewall_on  # noqa: F401
-from tests.mcp.test_session_init_standing_one_per_memory import _memory, db  # noqa: F401
+from tests.mcp.test_session_init_standing_one_per_memory import _memory
+from tests.test_core.test_coverage_backfill import _db as _migrated_store
 
 pytestmark = pytest.mark.usefixtures("firewall_on")
+
+
+@pytest.fixture()
+def db(tmp_path):
+    return _migrated_store(tmp_path / "memory.db")  # origins, trust and the decision log exist
 
 PYTEST_RULE = "Always run the pytest suite for retrieval before you commit."
 VIDEO_RULE = "Never put a real name in a video prompt or reel script."

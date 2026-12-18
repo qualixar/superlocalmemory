@@ -10,7 +10,6 @@ from datetime import UTC, datetime
 
 from superlocalmemory.core.injection import (
     InjectableMemory,
-    clamp_content,
     is_low_quality,
     render_context,
     sanitize_untrusted_content,

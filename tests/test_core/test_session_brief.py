@@ -15,6 +15,7 @@ import pytest
 from superlocalmemory.core import session_brief as sb
 from superlocalmemory.core.block_sources import current_filter, keep_sources, source_filter
 
+
 @pytest.fixture(autouse=True)
 def _tmp_is_a_repository(tmp_path):
     """4.2.42 (B14): only a git repository is a project; the temp folder stands in for one."""

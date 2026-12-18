@@ -24,9 +24,9 @@ from typing import Any
 
 from superlocalmemory.encoding.memory_kind_recipe import LLM_RECIPE
 from superlocalmemory.storage.memory_kinds import (
+    ASSIGNABLE_KINDS,
     KindAssignment,
     KindSource,
-    ASSIGNABLE_KINDS,
     MemoryKind,
     parse_assignable_kind,
 )

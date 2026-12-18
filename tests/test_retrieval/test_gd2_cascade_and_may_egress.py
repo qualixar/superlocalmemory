@@ -67,7 +67,7 @@ def test_may_egress_replaces_backend_string_check_on_cross_profile_block():
 def test_may_egress_explicit_false_overrides_and_legacy_jev_preserved():
     local_custom = SimpleNamespace(backend="custom_local", may_egress=False)
     legacy_jev = SimpleNamespace(backend="jev")  # no may_egress attr — legacy compat
-    cloud_custom = SimpleNamespace(backend="gd2", may_egress=True, rerank_enabled=True, rerank_and_judge=lambda *a: None)
+    cloud_custom = SimpleNamespace(backend="gd2", may_egress=True, rerank_enabled=True, rerank_and_judge=lambda *a: None)  # noqa: E501
 
     assert answer_check_stage.judge_may_egress(local_custom) is False
     assert answer_check_stage.judge_may_egress(legacy_jev) is True
@@ -331,7 +331,7 @@ def test_cross_repo_default_laya_socket_path_matches_decision_layer(monkeypatch,
     assert str(slm_path).endswith(SHARED_LAYA_SOCKET_RELPATH)
     assert SHARED_LAYA_SOCKET_RELPATH == "laya-uds/laya-v2.sock"
 
-    dl_runtime = Path(__file__).resolve().parents[3] / "qualixar-jev-decision-layer-v1-staging" / "plugins" / "qualixar-jev-decision-layer" / "runtime"
+    dl_runtime = Path(__file__).resolve().parents[3] / "qualixar-jev-decision-layer-v1-staging" / "plugins" / "qualixar-jev-decision-layer" / "runtime"  # noqa: E501
     if dl_runtime.is_dir():
         import sys
         if str(dl_runtime) not in sys.path:
@@ -343,7 +343,6 @@ def test_cross_repo_default_laya_socket_path_matches_decision_layer(monkeypatch,
 def test_judge_selection_wires_laya_gd2_cascade_and_records_shadow_log(monkeypatch, tmp_path):
     from superlocalmemory.core import answer_check_state, judge_selection
     from superlocalmemory.core.config import RetrievalConfig
-    from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
     from superlocalmemory.retrieval.gd2_cascade import build_broker_gd2_evaluator
     from superlocalmemory.server.routes.answer_check_actions import SaveRequest, _apply_form
 
