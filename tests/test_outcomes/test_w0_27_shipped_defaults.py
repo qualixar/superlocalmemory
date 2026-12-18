@@ -115,10 +115,10 @@ def hook_store(store, tmp_path, monkeypatch):
     return store
 
 
-def _hook(capsys, **kw):
+def _hook(capsys, query="hook session memory number", **kw):
     from superlocalmemory.cli.commands import cmd_session_context
 
-    cmd_session_context(Namespace(json=True, full=False, query="", max_age_days=0,
+    cmd_session_context(Namespace(json=True, full=False, query=query, max_age_days=0,
                                   project_dir=None, **kw))
     out = capsys.readouterr().out
     return json.loads(out)["data"] if out.strip() else None
@@ -153,7 +153,7 @@ def test_the_hook_count_drops_by_the_memory_that_was_withheld(
     ids = [_fact(hook_store, f"forced withheld memory {i}") for i in range(4)]
     monkeypatch.setenv("CLAUDE_SESSION_ID", "conv-withheld")
     for _ in range(300):
-        data = _hook(capsys)
+        data = _hook(capsys, query="forced withheld memory")
         shown = set(receipts.shown_in_text(data["context"]))
         if len(shown) < len(ids):
             break

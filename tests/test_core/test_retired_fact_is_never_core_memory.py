@@ -67,7 +67,8 @@ def _session_context(tmp_path, monkeypatch, capsys) -> str:
 
     monkeypatch.setenv("SLM_DATA_DIR", str(tmp_path))
     (tmp_path / "config.json").write_text(json.dumps({"mode": "a"}), encoding="utf-8")
-    cmd_session_context(Namespace(json=False, full=False, query="", max_age_days=0))
+    cmd_session_context(Namespace(json=False, full=False, max_age_days=0,
+                                  query="which SLM release is installed on every Mac harness"))
     return capsys.readouterr().out
 
 

@@ -54,10 +54,10 @@ def _hide(*ids: str, undo: bool = False, as_json: bool = False) -> int:
     return cmd_hide(Namespace(fact_ids=list(ids), undo=undo, json=as_json))
 
 
-def _session_context(capsys) -> str:
+def _session_context(capsys, query="session ended with a quick test of the dashboard") -> str:
     from superlocalmemory.cli.commands import cmd_session_context
 
-    cmd_session_context(Namespace(json=False, full=False, query="", max_age_days=0))
+    cmd_session_context(Namespace(json=False, full=False, query=query, max_age_days=0))
     return capsys.readouterr().out
 
 
@@ -68,7 +68,7 @@ def test_hide_keeps_a_memory_out_of_session_start_and_undo_brings_it_back(store,
     assert _hide(vague) == 0
     assert "Hidden from answers" in capsys.readouterr().out
     assert _flags(store, vague) == (1, 1)
-    out = _session_context(capsys)
+    out = _session_context(capsys, "what does Varun prefer: prose over bullet lists in reports")
     assert "quick test" not in out and "prose over bullet" in out
 
     assert _hide(vague, undo=True) == 0

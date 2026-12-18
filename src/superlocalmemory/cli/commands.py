@@ -5389,6 +5389,9 @@ def cmd_session_context(args: Namespace) -> None:
                                                   fact_mems, workspace))
         except sqlite3.OperationalError:
             pass
+        # 4.2.42 B1/B2: only memories that are about the prompt (a real relevance, not a
+        # rank); no usable prompt, no dynamic memories.
+        fact_mems = _gate_session_facts(db_path, _session_query(args), fact_mems)
 
         if not core_mems and not fact_mems:
             return
@@ -5446,6 +5449,46 @@ def cmd_session_context(args: Namespace) -> None:
 
     except Exception as exc:
         logger.debug("session-context (fast) failed: %s", exc)
+
+
+def _session_query(args) -> str:
+    """The cleaned prompt for the session start: from stdin with ``--query-stdin``, else the
+    positional argument (old callers). "" when it is too short to search for."""
+    from superlocalmemory.core.relevance import clean_query
+
+    raw = getattr(args, "query", "") or ""
+    if getattr(args, "query_stdin", False):
+        try:
+            import sys
+            raw = sys.stdin.read()
+        except Exception:  # noqa: BLE001 - no stdin means no query
+            raw = ""
+    return clean_query(raw)
+
+
+def _gate_session_facts(db_path, query: str, fact_mems: list) -> list:
+    """``fact_mems`` ``(role, InjectableMemory)`` kept by the relevance gate, each carrying its
+    ``rel``; sorted by relevance. Empty when the query is empty or nothing is relevant."""
+    import dataclasses
+
+    from superlocalmemory.core.relevance import KIND_LEX, gate_rows
+    from superlocalmemory.storage.memory_write import memory_read
+
+    if not query or not fact_mems:
+        return []
+    rows = [{"fact_id": m.fact_id, "content": m.content, "importance": m.importance, "_i": i}
+            for i, (_role, m) in enumerate(fact_mems)]
+    try:
+        with memory_read(db_path) as conn:
+            kept = gate_rows(conn, query, rows)
+    except Exception as exc:  # noqa: BLE001 - the start must never fail over this
+        logger.debug("relevance gate skipped (%s)", type(exc).__name__)
+        return []
+    out = []
+    for row, rel in kept:
+        role, mem = fact_mems[int(row["_i"])]
+        out.append((role, dataclasses.replace(mem, rel=rel.rel, score_kind=KIND_LEX)))
+    return out
 
 
 def _stamp_taint(mems: list, db_path: object) -> list:

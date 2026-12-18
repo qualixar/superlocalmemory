@@ -144,7 +144,7 @@ def _session_context(project_name: str, deadline: HookDeadline,
                      registry: ChildRegistry | None = None) -> str:
     os.environ["SLM_CLIENT"] = "codex"  # names the host on the injection receipt (W0-14)
     result = run_bounded(
-        ["slm", "session-context", project_name or "general"],
+        ["slm", "session-context"],
         deadline=deadline, registry=registry,
     )
     return result.stdout.strip() if result.returncode == 0 else ""

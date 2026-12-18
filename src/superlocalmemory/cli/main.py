@@ -941,6 +941,10 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
         "--full", action="store_true",
         help="Use full engine path (slower, requires Ollama). Default is fast SQLite path.",
     )
+    ctx_p.add_argument(
+        "--query-stdin", action="store_true",
+        help="Read the prompt from stdin (never from argv: argv is visible in `ps`).",
+    )
     ctx_p.add_argument("--json", action="store_true", help="Output structured JSON (agent-native)")
     ctx_p.add_argument(
         "--project-dir", default=None,

@@ -220,6 +220,11 @@ class InjectableMemory:
     #: looked it up; "" when it was not told. With ``trust.taint`` on, a memory whose taint
     #: is below ``system`` or not known is never promoted to the core block (WS-5).
     taint: str = ""
+    #: Relevance to the prompt in [0, 1] (4.2.42, gate maths B1): a cosine (``sem``) or an IDF
+    #: coverage (``lex``). ``score_kind`` is ``importance`` when nothing measured it; then
+    #: nothing is printed as a relevance. ``score`` stays for ordering only.
+    rel: float = 0.0
+    score_kind: str = "importance"
 
 
 #: The only support label that may enter an agent's context unasked.
@@ -523,8 +528,9 @@ def render_context(
     if dynamic:
         parts.append("## Relevant Memories")
         for m in dynamic:
+            tag = f"[rel {m.rel:.2f}] " if m.score_kind in ("sem", "lex") else ""
             parts.append(
-                f"- [{m.score:.2f}] "
+                f"- {tag}"
                 f"{sanitize_untrusted_content(m.content)}{provenance(m)}"
             )
     body = "\n".join(parts)
