@@ -41,8 +41,15 @@ async def _recall(query, project_path, named, pid, max_results, max_age_days, dr
         return shared._emergency_or_nothing(query, max_results, pid, max_age_days), True
 
 
-def _relevant(response, threshold, max_age_days):
+def _relevant(response, recall_cfg, max_age_days, query=""):
+    """The results that are about the prompt: relevance (cosine, else term overlap) above the
+    floor of its kind and within the window of the best of that kind (gate maths B2); an old
+    memory also needs ``floor + AGE_BYPASS_EXTRA`` (B9). Each kept result carries ``rel``/``rel_kind``."""
+    from superlocalmemory.core import relevance as rv
+
     now = datetime.now(UTC)
+    floors = rv.floors_from(recall_cfg if isinstance(recall_cfg, dict) else {})
+    q = rv.terms(query)
 
     def age(value):
         if not value:
@@ -55,11 +62,17 @@ def _relevant(response, threshold, max_age_days):
         except (ValueError, TypeError):
             return 0.0
 
+    scored = []
+    for r in response.results:
+        rel = rv.result_relevance(r, q)
+        object.__setattr__(r, "rel", rel.rel)  # results may be frozen; this is a label
+        object.__setattr__(r, "rel_kind", rel.kind)
+        scored.append((r, rel, float(getattr(r.fact, "importance", 0.0) or 0.0)))
+    kept = rv.gate(scored, key=lambda r: str(r.fact.fact_id), floors=floors)
     return [
-        r
-        for r in response.results
-        if r.score >= threshold
-        and (max_age_days <= 0 or age(r.fact.created_at) <= max_age_days or r.score >= 0.7)
+        r for r in kept
+        if max_age_days <= 0 or age(r.fact.created_at) <= max_age_days
+        or r.rel >= floors[r.rel_kind] + rv.AGE_BYPASS_EXTRA
     ]
 
 
@@ -142,11 +155,13 @@ def _injectable(pins, standing, relevant, max_results):
     for result in relevant[:max_results]:
         if result.fact.fact_id not in seen:
             memories.append(_item(result.fact, score=round(result.score, 3), source="recall",
-                                  tier=getattr(result, "tier", "") or ""))
+                                  tier=getattr(result, "tier", "") or "",
+                                  rel=float(getattr(result, "rel", 0.0) or 0.0),
+                                  rel_kind=getattr(result, "rel_kind", "importance")))
     return memories
 
 
-def _item(fact, *, pinned=False, source, score=0.0, tier=""):
+def _item(fact, *, pinned=False, source, score=0.0, tier="", rel=0.0, rel_kind="importance"):
     return InjectableMemory(
         content=fact.content,
         score=score,
@@ -157,6 +172,8 @@ def _item(fact, *, pinned=False, source, score=0.0, tier=""):
         source_type=source,
         support_tier=str(tier),
         created_at=str(getattr(fact, "created_at", "") or ""),
+        rel=rel,
+        score_kind=rel_kind,
     )
 
 
@@ -315,8 +332,7 @@ async def session_init(
         async def fetch_and_deliver(drop, begun_):
             response, degraded = await _recall(the_query, project_path, named, pid,
                                                max_results, max_age_days, drop_channel=drop)
-            threshold = rules.get_recall_config().get("relevance_threshold", 0.3)
-            relevant = _relevant(response, threshold, max_age_days)
+            relevant = _relevant(response, rules.get_recall_config(), max_age_days, the_query)
             # 4.2.17: Jev orders them when the person chose Jev reordering
             # (core/session_jev: order only, 1.5 s budget, never hides anything).
             relevant = await asyncio.to_thread(_jev_ordered, engine, the_query, relevant)

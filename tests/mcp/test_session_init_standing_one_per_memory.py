@@ -119,7 +119,8 @@ def test_recall_rows_keep_their_place_in_the_session(db) -> None:
     found = AtomicFact(profile_id="default", memory_id="m-recall", fact_id="f-recall",
                        content="SLM 4.2.13 shipped on 29 Oct.", fact_type=FactType.EPISODIC,
                        created_at="2026-11-01T10:00:00+00:00")
-    hit = SimpleNamespace(fact=found, score=0.71, tier="supported")
+    hit = SimpleNamespace(fact=found, score=0.71, tier="supported",
+                          evidence={"cosine": 0.80})  # old fact: needs floor + 0.10 (B9)
     out = _session(db, results=[hit])
     sources = [m["source_type"] for m in out["memories"]]
     assert "recall" in sources

@@ -69,6 +69,7 @@ def _recall_response() -> PoolRecallResponse:
                     created_at="2026-08-16T00:00:00Z",
                 ),
                 score=0.95,
+                evidence={"cosine": 0.95},
             ),
             PoolRecallItem(
                 fact=PoolFact(
@@ -78,6 +79,7 @@ def _recall_response() -> PoolRecallResponse:
                     created_at="2026-08-16T00:00:00Z",
                 ),
                 score=0.90,
+                evidence={"cosine": 0.90},
             ),
         ]
     )

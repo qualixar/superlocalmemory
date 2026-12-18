@@ -73,6 +73,7 @@ def _make_response(count: int = 2) -> PoolRecallResponse:
                 memory_id=f"m-{i}",
             ),
             score=0.9 - (i * 0.1),
+            evidence={"cosine": 0.95 - (i * 0.01)},
         )
         for i in range(count)
     ])
@@ -213,8 +214,13 @@ class TestSessionInitTool:
         self, mock_pool_recall, MockRulesEngine, mock_register, mock_emit,
     ):
         engine = _make_engine_mock()
-        MockRulesEngine.return_value = _make_rules_mock(threshold=0.85)
-        mock_pool_recall.return_value = _make_response(2)
+        MockRulesEngine.return_value = _make_rules_mock()
+        low = _make_response(2)
+        # f-1 is rank 2 with a high rank score but a cosine under the floor: it is not about the prompt.
+        mock_pool_recall.return_value = PoolRecallResponse(results=[
+            low.results[0],
+            PoolRecallItem(fact=low.results[1].fact, score=0.8, evidence={"cosine": 0.40}),
+        ])
 
         session_init, get_engine = _get_session_init_tool()
         get_engine.return_value = engine

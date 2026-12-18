@@ -28,7 +28,9 @@ DEFAULT_RULES = {
         "on_session_start": True,
         "on_every_prompt": True,
         "max_memories_injected": 10,
-        "relevance_threshold": 0.3,
+        # 4.2.42: the floors are on a real relevance (cosine / IDF coverage), see core/relevance.
+        "relevance_floor_sem": 0.65,
+        "relevance_floor_lex": 0.50,
     },
     "auto_capture": {
         "enabled": True,
@@ -45,11 +47,23 @@ DEFAULT_RULES = {
 RULES_VERSION = 2
 
 
+_WARNED: set[str] = set()
+
+
 def _merged(stored: dict) -> dict:
-    """Each section's defaults overlaid by what was stored (new dicts)."""
+    """Each section's defaults overlaid by what was stored (new dicts).
+
+    ``relevance_threshold`` (4.2.41 and older) is on the sigmoid scale and means nothing on the
+    relevance scale: its value is dropped, with one warning per process."""
     out = {name: dict(section) for name, section in DEFAULT_RULES.items()}
     for name, value in stored.items():
         out[name] = {**out.get(name, {}), **value} if isinstance(value, dict) else value
+    recall = out.get("auto_recall")
+    if isinstance(recall, dict) and "relevance_threshold" in recall:
+        recall.pop("relevance_threshold")
+        if "relevance_threshold" not in _WARNED:
+            _WARNED.add("relevance_threshold")
+            logger.warning("relevance_threshold is ignored; use relevance_floor_sem/lex")
     return out
 
 

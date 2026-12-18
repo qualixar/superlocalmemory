@@ -45,6 +45,8 @@ class PoolRecallItem:
     trust_score: float = 0.0
     channel_scores: dict[str, float] = field(default_factory=dict)
     evidence_chain: list[Any] = field(default_factory=list)
+    #: ``{"cosine": x}`` when the daemon measured the raw query-memory cosine (4.2.42), else {}.
+    evidence: dict[str, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -177,6 +179,8 @@ def pool_recall(query: str, limit: int = 10, **kwargs: Any) -> PoolRecallRespons
             trust_score=float(item.get("trust_score", 0.0)),
             channel_scores=item.get("channel_scores", {}) or {},
             evidence_chain=list(item.get("evidence_chain", []) or []),
+            evidence=({"cosine": float(item["cosine"])}
+                      if isinstance(item.get("cosine"), (int, float)) else {}),
         )
         for item in items
     ]

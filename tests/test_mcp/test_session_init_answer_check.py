@@ -65,7 +65,7 @@ def _make_response(**overrides) -> PoolRecallResponse:
     base = dict(
         results=[PoolRecallItem(
             fact=PoolFact(fact_id="f-0", content="JWT with 1h expiry", memory_id="m-0"),
-            score=0.9,
+            score=0.9, evidence={"cosine": 0.9},
         )],
         calibration_status="uncalibrated",
         calibration_id=None,

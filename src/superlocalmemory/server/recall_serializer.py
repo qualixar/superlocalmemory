@@ -302,6 +302,9 @@ def serialize_recall_response(
             # weigh recency without doing date math. "" when undated.
             "age_label": relative_age(_created, _now),
             "evidence_chain": list(getattr(r, "evidence_chain", []) or []),
+            # 4.2.42: the raw query-memory cosine (None when not measured): the real relevance
+            # the session start gates on. Additive; ``score`` stays the rank score.
+            "cosine": (getattr(r, "evidence", None) or {}).get("cosine"),
             # The memory's kind, the same five fields on every surface.
             **kind_fields(fact, **_kind_kwargs),
         }

@@ -138,7 +138,8 @@ def _default_key(item: object) -> str:
 
 
 def gate(cands: Sequence[tuple[T, Relevance, float]],
-         key: Callable[[T], str] = _default_key) -> tuple[T, ...]:
+         key: Callable[[T], str] = _default_key,
+         floors: Mapping[str, float] | None = None) -> tuple[T, ...]:
     """Keep ``rel >= max(floor[kind], top1[kind] - REL_WINDOW)``; order by (rel, importance, id).
 
     ``cands`` are ``(item, Relevance, importance)``. The best score is compared inside one kind
@@ -149,7 +150,7 @@ def gate(cands: Sequence[tuple[T, Relevance, float]],
     top: dict[str, float] = {}
     for _item, r, _imp in cands:
         top[r.kind] = max(top.get(r.kind, 0.0), r.rel)
-    floor = {KIND_SEM: TAU_SEM, KIND_LEX: TAU_LEX}
+    floor = {KIND_SEM: TAU_SEM, KIND_LEX: TAU_LEX, **(floors or {})}
     kept = [c for c in cands
             if c[1].rel >= max(floor.get(c[1].kind, TAU_LEX), top[c[1].kind] - REL_WINDOW)]
     kept.sort(key=lambda c: (-round(c[1].rel, 2), -c[2], key(c[0])))
@@ -200,6 +201,23 @@ def pack(sections: Sequence[tuple[str, str]], cap_bytes: int) -> str:
         if piece != text:
             break
     return "\n".join(out)
+
+
+def floors_from(cfg: Mapping[str, object] | None) -> dict[str, float]:
+    """``{"sem": ..., "lex": ...}`` from the recall config; the constants when a key is absent."""
+    cfg = cfg or {}
+    return {KIND_SEM: float(cfg.get("relevance_floor_sem", TAU_SEM)),
+            KIND_LEX: float(cfg.get("relevance_floor_lex", TAU_LEX))}
+
+
+def result_relevance(result: object, q_terms: Sequence[str]) -> Relevance:
+    """Relevance of one recall result: its raw cosine when the retriever measured it
+    (``evidence["cosine"]``), else IDF-free term overlap of the fact text with the query."""
+    cos = (getattr(result, "evidence", None) or {}).get("cosine")
+    if isinstance(cos, (int, float)):
+        return Relevance(min(1.0, max(0.0, float(cos))), KIND_SEM)
+    text = str(getattr(getattr(result, "fact", None), "content", "") or "")
+    return Relevance(idf_coverage(q_terms, terms(text), {}, 1.0), KIND_LEX)
 
 
 def gate_rows(conn: sqlite3.Connection, query: str, rows: Sequence[Mapping[str, object]],
