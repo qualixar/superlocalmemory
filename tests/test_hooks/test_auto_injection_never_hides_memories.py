@@ -82,17 +82,17 @@ def test_answer_check_line_cases(meta, expected):
 def test_the_prompt_hook_keeps_memories_and_adds_the_verdict():
     from superlocalmemory.hooks.auto_recall_hook import _format_envelope
 
-    results = [{"content": "JWT with 1h expiry", "score": 0.9, "fact_id": "f0"}]
+    results = [{"content": "We sign tokens with JWT and a 1h expiry", "score": 0.9, "fact_id": "f0"}]
     envelope = _format_envelope(results, response=dict(JUDGED_OUT, results=results))
     context = envelope["hookSpecificOutput"]["additionalContext"]
-    assert "JWT with 1h expiry" in context
+    assert "We sign tokens with JWT and a 1h expiry" in context
     assert INSUFFICIENT in context
 
 
 def test_the_prompt_hook_is_unchanged_without_a_verdict():
     from superlocalmemory.hooks.auto_recall_hook import _format_envelope
 
-    results = [{"content": "JWT with 1h expiry", "score": 0.9, "fact_id": "f0"}]
+    results = [{"content": "We sign tokens with JWT and a 1h expiry", "score": 0.9, "fact_id": "f0"}]
     assert _format_envelope(results) == _format_envelope(results, response={"results": results})
 
 
@@ -102,7 +102,7 @@ def test_the_prompt_hook_entry_point_carries_the_verdict(monkeypatch, capsys):
 
     from superlocalmemory.hooks import auto_recall_hook
 
-    results = [{"content": "JWT with 1h expiry", "score": 0.9, "fact_id": "f0"}]
+    results = [{"content": "We sign tokens with JWT and a 1h expiry", "score": 0.9, "fact_id": "f0"}]
     monkeypatch.setattr(auto_recall_hook, "_try_socket_first", lambda *a, **k: None)
     monkeypatch.setattr(auto_recall_hook, "_per_prompt_off", lambda: False)  # D-47: switched on
     monkeypatch.setattr(auto_recall_hook, "_do_recall_response",
@@ -111,5 +111,5 @@ def test_the_prompt_hook_entry_point_carries_the_verdict(monkeypatch, capsys):
         {"prompt": "how do we sign tokens?", "session_id": "s-1"})))
     assert auto_recall_hook.main() == 0
     context = json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
-    assert "JWT with 1h expiry" in context
+    assert "We sign tokens with JWT and a 1h expiry" in context
     assert INSUFFICIENT in context

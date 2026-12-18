@@ -297,9 +297,53 @@ def _fallback_response(query: str, limit: int, session_id: str,
         return None
 
 
-def _format_envelope(results: list[dict], response: dict | None = None) -> dict:
+def _gate_conn():
+    """A read-only connection to the memory store (the hook path loads no model)."""
+    from superlocalmemory.core.config import SLMConfig
+    from superlocalmemory.storage.memory_write import memory_read
+
+    return memory_read(SLMConfig.load().base_dir / "memory.db")
+
+
+def _gated_results(results: list[dict], query: str) -> list[tuple[dict, object]]:
+    """``(result, Relevance)`` kept by the relevance gate for ``query``, best first (4.2.43, B16).
+
+    Empty when nothing is about the prompt, and when the store cannot be read: no memory is
+    safer than an ungated flood.
+    """
+    from superlocalmemory.core import relevance as rv
+
+    rows = [dict(r, _i=i) for i, r in enumerate(results) if isinstance(r, dict)]
+    try:
+        with _gate_conn() as conn:
+            cfg = _recall_rules()
+            kept = rv.gate_results(conn, rv.clean_query(query) or query, rows,
+                                   floors=rv.floors_from(cfg))
+    except Exception:
+        return []
+    return [(results[int(row["_i"])], rel) for row, rel in kept]
+
+
+def _recall_rules() -> dict:
+    """The ``auto_recall`` rules (the relevance floors), ``{}`` when they cannot be read."""
+    try:
+        from superlocalmemory.core.config import SLMConfig
+        from superlocalmemory.hooks.rules_engine import RulesEngine
+
+        cfg = RulesEngine(config_path=SLMConfig.load().base_dir / "config.json").get_recall_config()
+        return cfg if isinstance(cfg, dict) else {}
+    except Exception:
+        return {}
+
+
+def _format_envelope(results: list[dict], response: dict | None = None,
+                     query: str = "") -> dict:
     """Format recall results as Claude Code envelope. Uses shared formatter
     (v3.4.65). Fail closed if the mandatory renderer is unavailable.
+
+    4.2.43 (B16): the block is at most ``HOOK_CAP_BYTES`` and ``HOOK_MAX_MEMS`` memories, each
+    cut at a word boundary. With the prompt (``query``) only the memories that are about it
+    are kept (the same gate as the start); without it the caps alone apply.
 
     ``response`` is the whole recall response when the caller has it: if it
     carries an answer-check verdict, the same one line every surface uses is
@@ -316,8 +360,16 @@ def _format_envelope(results: list[dict], response: dict | None = None) -> dict:
         # nothing, not even a verdict line: only supported results go in.
         if not response_injectable(response):
             return {}
+        from superlocalmemory.core import relevance as rv
+
         cfg = SLMConfig.load().injection
         mode = _detect_mode()
+        if query.strip():
+            gated = _gated_results(results, query)
+            if not gated:
+                return {}
+        else:
+            gated = [(r, None) for r in results]
         inj = [
             InjectableMemory(
                 content=str(r.get("content", "")),
@@ -331,10 +383,14 @@ def _format_envelope(results: list[dict], response: dict | None = None) -> dict:
                 # WS-5: the recall result's own origin (``why.origin``), so an untrusted
                 # memory is never crowned core by the renderer.
                 taint=str(((r.get("why") or {}).get("origin") or {}).get("taint", "") or ""),
+                rel=float(rel.rel) if rel is not None else 0.0,
+                score_kind=str(rel.kind) if rel is not None else "",
             )
-            for r in results
+            for r, rel in gated
         ]
-        wrapped = render_context(inj, mode=mode, cfg=cfg, wrap=True)
+        wrapped = render_context(inj, mode=mode, cfg=cfg, wrap=True,
+                                 cap_bytes=rv.HOOK_CAP_BYTES, max_dynamic=rv.HOOK_MAX_MEMS,
+                                 mem_max_chars=rv.HOOK_MEM_MAX_CHARS)
         if isinstance(response, dict):
             from superlocalmemory.core.answer_check_notice import answer_check_line
 
@@ -452,7 +508,8 @@ def main() -> int:
         return 0
 
     try:
-        envelope = _format_envelope(results, response=getattr(results, "response", None))
+        envelope = _format_envelope(results, response=getattr(results, "response", None),
+                                    query=prompt)
         sys.stdout.write(json.dumps(envelope))
     except Exception:
         sys.stdout.write("{}")

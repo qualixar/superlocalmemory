@@ -5,7 +5,7 @@
         "--python",
         ">=3.12,<3.15",
         "--from",
-        "superlocalmemory==4.2.42",
+        "superlocalmemory==4.2.43",
         "slm",
         "mcp"
       ],

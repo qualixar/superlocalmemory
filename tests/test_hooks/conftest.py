@@ -18,3 +18,23 @@ import pytest
 def _hook_tests_own_data_root(tmp_path, monkeypatch):
     if not os.environ.get("SLM_DATA_DIR"):
         monkeypatch.setenv("SLM_DATA_DIR", str(tmp_path / "slm-home"))
+
+
+@pytest.fixture(autouse=True)
+def _hook_gate_reads_a_bare_store(monkeypatch):
+    """The relevance gate (4.2.43) reads the store for term weights; a hook test has none, so
+    it gets a bare in-memory one (flat weights: a plain term overlap), never the real one."""
+    import contextlib
+    import sqlite3
+
+    from superlocalmemory.hooks import auto_recall_hook
+
+    conn = sqlite3.connect(":memory:")
+
+    @contextlib.contextmanager
+    def bare():
+        yield conn
+
+    monkeypatch.setattr(auto_recall_hook, "_gate_conn", bare)
+    yield
+    conn.close()

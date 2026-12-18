@@ -43,7 +43,7 @@ def test_with_the_daemon_up_the_queue_answers_for_this_conversation(monkeypatch)
     monkeypatch.setattr("superlocalmemory.core.recall_queue.RecallQueue", _Queue)
     monkeypatch.setattr("superlocalmemory.hooks.auto_recall_hook._detect_mode", lambda: "A")
     monkeypatch.setattr("superlocalmemory.hooks.auto_recall_hook._format_envelope",
-                        lambda results, response=None: {"hookSpecificOutput": {
+                        lambda results, response=None, query="": {"hookSpecificOutput": {
                             "additionalContext": "EVIDENCE " + results[0]["content"]}})
     assert bw._queue_context("jwt expiry", "conv-1") == "EVIDENCE JWT tokens expire in 1h"
     (asked,) = _Queue.asked
@@ -135,5 +135,5 @@ def test_queue_states(monkeypatch) -> None:
     assert bw._queue_context("q", "c") is None
     monkeypatch.setattr("superlocalmemory.core.recall_queue.RecallQueue", _Empty)
     monkeypatch.setattr("superlocalmemory.hooks.auto_recall_hook._format_envelope",
-                        lambda results, response=None: {})
+                        lambda results, response=None, query="": {})
     assert bw._queue_context("q", "c") == ""

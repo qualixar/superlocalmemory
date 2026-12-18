@@ -113,10 +113,11 @@ def test_ack_prompt_returns_empty(tmp_path: Path, prompt: str) -> None:
 @pytest.mark.parametrize("prompt", _SUBSTANTIVE_PROMPTS)
 def test_substantive_prompt_triggers_recall(tmp_path: Path, prompt: str) -> None:
     """Substantive prompts trigger recall and inject context."""
+    # 4.2.43 (B16): only a memory that is about the prompt is injected.
     fake_results = [
-        {"fact_id": "f1", "content": "SLM uses WAL mode SQLite", "score": 0.9},
-        {"fact_id": "f2", "content": "Fencing token prevents stale writes", "score": 0.8},
-        {"fact_id": "f3", "content": "Queue consumer routes through pool", "score": 0.7},
+        {"fact_id": "f1", "content": f"Notes on this: {prompt}", "score": 0.9},
+        {"fact_id": "f2", "content": "Film three level one is boring, players want speed",
+         "score": 0.8},
     ]
     with patch("superlocalmemory.hooks.auto_recall_hook._do_recall",
                return_value=fake_results):
@@ -126,8 +127,8 @@ def test_substantive_prompt_triggers_recall(tmp_path: Path, prompt: str) -> None
     output = result["hookSpecificOutput"]
     assert output["hookEventName"] == "UserPromptSubmit"
     ctx = output["additionalContext"]
-    assert "SLM uses WAL mode SQLite" in ctx
-    assert "Fencing token" in ctx
+    assert f"Notes on this: {prompt}"[:60] in ctx
+    assert "Film three" not in ctx
 
 
 # -----------------------------------------------------------------------
@@ -136,7 +137,7 @@ def test_substantive_prompt_triggers_recall(tmp_path: Path, prompt: str) -> None
 
 def test_envelope_has_untrusted_boundary_markers(tmp_path: Path) -> None:
     """Recalled content is wrapped in untrusted-boundary markers."""
-    fake_results = [{"fact_id": "f1", "content": "test content", "score": 0.9}]
+    fake_results = [{"fact_id": "f1", "content": "the plan for the release", "score": 0.9}]
     with patch("superlocalmemory.hooks.auto_recall_hook._do_recall",
                return_value=fake_results):
         result = _run_hook("what is the plan?", tmp_path)
@@ -149,7 +150,7 @@ def test_envelope_has_untrusted_boundary_markers(tmp_path: Path) -> None:
 
 def test_envelope_includes_slm_auto_recall_header(tmp_path: Path) -> None:
     """v3.4.65: Output includes shared formatter memory context."""
-    fake_results = [{"fact_id": "f1", "content": "memory hit", "score": 0.9}]
+    fake_results = [{"fact_id": "f1", "content": "the project memory hit", "score": 0.9}]
     with patch("superlocalmemory.hooks.auto_recall_hook._do_recall",
                return_value=fake_results):
         result = _run_hook("tell me about the project", tmp_path)
@@ -280,7 +281,7 @@ def test_hook_module_never_imports_engine() -> None:
 def test_long_recall_content_is_truncated(tmp_path: Path) -> None:
     """Recalled content longer than 2000 chars is truncated."""
     fake_results = [
-        {"fact_id": "f1", "content": "A" * 5000, "score": 0.9},
+        {"fact_id": "f1", "content": "everything " + "A" * 5000, "score": 0.9},
     ]
     with patch("superlocalmemory.hooks.auto_recall_hook._do_recall",
                return_value=fake_results):
@@ -288,4 +289,4 @@ def test_long_recall_content_is_truncated(tmp_path: Path) -> None:
 
     ctx = result["hookSpecificOutput"]["additionalContext"]
     # Total context including markers should be bounded
-    assert len(ctx) < 6000, f"Context too long: {len(ctx)} chars"
+    assert len(ctx.encode()) <= 1500, f"Context too long: {len(ctx)} chars"

@@ -229,12 +229,27 @@ def gate_rows(conn: sqlite3.Connection, query: str, rows: Sequence[Mapping[str, 
     Lexical relevance only (the hook path loads no model). An empty query injects nothing.
     Each answer is ``(row, Relevance)`` so the caller can print ``rel``, never importance.
     """
+    return gate_results(conn, query, rows)
+
+
+def gate_results(conn: sqlite3.Connection, query: str, rows: Sequence[Mapping[str, object]],
+                 floors: Mapping[str, float] | None = None,
+                 ) -> list[tuple[Mapping[str, object], Relevance]]:
+    """Like ``gate_rows``, but a row that carries a numeric ``cosine`` is scored by it (kind
+    ``sem``); the others by IDF coverage (kind ``lex``). 4.2.43 (B16): the per-prompt hook."""
     q = terms(query)
     if not q or not rows:
         return []
     idf, default = load_idf(conn, q)
-    scored = [(r, Relevance(idf_coverage(q, terms(str(r.get("content") or "")), idf, default),
-                            KIND_LEX), float(r.get("importance") or 0.0)) for r in rows]
+    scored = []
+    for r in rows:
+        cos = r.get("cosine")
+        if isinstance(cos, (int, float)) and not isinstance(cos, bool):
+            rel = Relevance(min(1.0, max(0.0, float(cos))), KIND_SEM)
+        else:
+            rel = Relevance(idf_coverage(q, terms(str(r.get("content") or "")), idf, default),
+                            KIND_LEX)
+        scored.append((r, rel, float(r.get("importance") or 0.0)))
     by_id = {id(r): rel for r, rel, _ in scored}
-    kept = gate(scored, key=lambda r: str(r.get("fact_id") or ""))
+    kept = gate(scored, key=lambda r: str(r.get("fact_id") or ""), floors=floors)
     return [(r, by_id[id(r)]) for r in kept]

@@ -44,7 +44,7 @@ class World:
 
         monkeypatch.setattr(hook, "_per_prompt_off", per_prompt_off)
         monkeypatch.setattr(hook, "_detect_mode", lambda: "A")
-        monkeypatch.setattr(hook, "_format_envelope", lambda results, response=None: {
+        monkeypatch.setattr(hook, "_format_envelope", lambda results, response=None, query="": {
             "hookSpecificOutput": {"additionalContext": f"{len(results)} memories"}})
         monkeypatch.setattr(hook_daemon, "socket_recall", self._socket)
         monkeypatch.setattr("superlocalmemory.core.recall_queue.RecallQueue", self._queue_class())

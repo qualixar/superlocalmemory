@@ -334,7 +334,7 @@ class HookDaemon:
                 query_id = result.get("query_id") or None
                 results = result.get("results", [])
                 if results:
-                    envelope = _format_envelope(results, response=result)
+                    envelope = _format_envelope(results, response=result, query=prompt)
         except (QueueTimeoutError, Exception):
             envelope = {}
         if gated is not None:

@@ -192,7 +192,7 @@ def _queue_context(query: str, session_id: str) -> str | None:
             queue.close()
         if not isinstance(result, dict) or result.get("ok") is False:
             return None
-        envelope = ar._format_envelope(result.get("results") or [], response=result)
+        envelope = ar._format_envelope(result.get("results") or [], response=result, query=query)
         context = (envelope.get("hookSpecificOutput") or {}).get("additionalContext", "")
         return context if isinstance(context, str) else ""
     except Exception:  # noqa: BLE001 - fail open to the command path

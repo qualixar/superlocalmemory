@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity 2.x + legacy hook adapter for SuperLocalMemory (v4.2.42)."""
+"""Antigravity 2.x + legacy hook adapter for SuperLocalMemory (v4.2.43)."""
 import hashlib
 import json
 import os
@@ -295,7 +295,7 @@ def main():
             enriched["session_id"] = session_id
         if cwd:
             enriched["cwd"] = cwd
-        # 4.2.42 (B4): the current prompt reaches slm hook start on stdin (never argv).
+        # B4: the current prompt reaches slm hook start on stdin (never argv).
         start_prompt = extract_user_prompt(data)
         if start_prompt:
             enriched["prompt"] = start_prompt

@@ -5,6 +5,13 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.43] - 2026-12-18
+
+The per-prompt recall hook now follows the same rules as the session start. In 4.2.42 it still asked for 15 results and injected 14 of them whatever the prompt said: 5,845 bytes on a real prompt in Claude Code.
+
+### Fixed
+- **Per-prompt hook (B16).** `slm hook auto_recall`, the hook daemon and the before-web hook render through one function, which now keeps only the memories that are about the prompt (the 4.2.42 relevance gate: raw cosine when the result carries one, else keyword coverage), at most 3 memories and 1,500 bytes, each cut at a word. A prompt that matches nothing injects nothing; an unreadable store injects nothing. On a copy of the live store the block went from 5,845 bytes and 14 memories to 0 bytes (chat prompt) and 785 bytes and 2 memories (on-topic prompt).
+
 ## [4.2.42] - 2026-12-18
 
 Session start and `session_init` now put in an agent's context only what is about the prompt, in a size that is capped. On a copy of the author's store the hook block went from 8,834 bytes (21 memory lines, 4 source-changed lines) to 1,043 bytes; the `session_init` fixture went from 41,857 bytes to at most 6,000.

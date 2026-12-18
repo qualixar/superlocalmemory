@@ -1,1 +1,1 @@
-superlocalmemory==4.2.42
+superlocalmemory==4.2.43
