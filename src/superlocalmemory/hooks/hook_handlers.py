@@ -384,6 +384,7 @@ def _hook_start() -> None:
     from superlocalmemory.core.relevance import clean_query
 
     query = clean_query(_payload_prompt())
+    lite = _payload_flag("lite")  # B15: another start in this folder was moments ago
     project_dir = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
     # The agent's session id reaches the context command so its injection
     # receipts can be grouped by session (4.2.30 D-14).
@@ -393,7 +394,7 @@ def _hook_start() -> None:
         child_env["CLAUDE_SESSION_ID"] = session_id
     try:
         result = subprocess.run(
-            ["slm", "session-context", "--query-stdin"],
+            ["slm", "session-context", "--query-stdin", *(["--lite"] if lite else [])],
             input=query, capture_output=True, text=True, env=child_env,
             timeout=max(0.5, deadline.remaining(reserve=0.5)),
         )
@@ -546,6 +547,20 @@ def _hook_checkpoint() -> None:
 # ---------------------------------------------------------------------------
 # 5. STOP — Stop hook (session end)
 # ---------------------------------------------------------------------------
+
+def _payload_flag(name: str) -> bool:
+    """A true boolean ``name`` in the hook's stdin payload (already buffered), else False."""
+    import io
+
+    stream = sys.stdin
+    if not isinstance(stream, io.StringIO):
+        return False
+    try:
+        data = json.loads(stream.getvalue() or "{}")
+    except ValueError:
+        return False
+    return isinstance(data, dict) and data.get(name) is True
+
 
 def _payload_prompt() -> str:
     """``prompt`` from the hook's stdin payload (already buffered by ``handle_hook``), or ``""``."""

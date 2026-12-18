@@ -425,10 +425,12 @@ def _dispute_notes(conn, pid: str, ws: Workspace) -> list[str]:
 
 
 def _stale_notes(conn, pid: str, ws: Workspace) -> list[str]:
-    lines, total = stale_here(conn, pid, ws)
-    if total > len(lines):
-        lines.append(f"[source changed] {total - len(lines)} more files in this project")
-    return lines
+    """One line, whatever the count (4.2.42, B15): 159 file lines were the start's biggest block.
+    ``slm stale`` lists them."""
+    _lines, total = stale_here(conn, pid, ws)
+    if not total:
+        return []
+    return [f'[source changed] {total} files changed since saved memories; run "slm stale" to list.']
 
 
 def build(conn, pid: str, ws: Workspace, source: tuple[str, tuple], current: str, *,

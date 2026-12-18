@@ -767,6 +767,7 @@ def dispatch(args: Namespace) -> None:
         "codex": cmd_codex,
         "session-context": cmd_session_context,
         "run-log-relabel": cmd_run_log_relabel,
+        "stale": cmd_stale,
         "session": cmd_session,  # #49: local session open/close for hooks
         "observe": cmd_observe,
         # V3.3 commands
@@ -3238,6 +3239,7 @@ _COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("session", "Open/close a work session"),
         ("session-context", "Pre-stage session context for hooks"),
         ("run-log-relabel", "Mark agent-run log memories as run_log (so they are never injected)"),
+        ("stale", "List source files whose saved memories may be out of date"),
     ]),
     ("Multi-device mesh", [
         ("mesh", "Inspect/manage the cross-device memory mesh"),
@@ -5429,16 +5431,20 @@ def cmd_session_context(args: Namespace) -> None:
 
         rendered = {"facts": len(fact_mems)}  # the facts the last rendering carried (W0-27)
 
+        lite = bool(getattr(args, "lite", False))  # B15: a start moments after another one here
+
         def _render(kept: list[tuple[str, InjectableMemory]]) -> str:
             rendered["facts"] = len(kept)
-            mems = core_mems + [m for _, m in kept] + soft_mems
+            mems = ([] if lite else core_mems) + [m for _, m in kept] + ([] if lite else soft_mems)
             mems = _stamp_taint(mems, db_path)  # WS-5: the renderer keeps untrusted out of core
             from superlocalmemory.core import relevance as rv
 
             # 4.2.42 (B6): the hook block is at most 1500 bytes, 3 relevant memories, each cut
             # at a word boundary to 400 characters.
-            return render_context(mems, mode=mode, cfg=cfg_inj, wrap=True, notes=project_notes,
-                                  cap_bytes=rv.HOOK_CAP_BYTES, max_dynamic=rv.HOOK_MAX_MEMS,
+            return render_context(mems, mode=mode, cfg=cfg_inj, wrap=True,
+                                  notes=() if lite else project_notes,
+                                  cap_bytes=rv.LITE_CAP_BYTES if lite else rv.HOOK_CAP_BYTES,
+                                  max_dynamic=2 if lite else rv.HOOK_MAX_MEMS,
                                   mem_max_chars=rv.HOOK_MEM_MAX_CHARS)
 
         context = _session_context_delivery(
@@ -5459,6 +5465,32 @@ def cmd_session_context(args: Namespace) -> None:
 
     except Exception as exc:
         logger.debug("session-context (fast) failed: %s", exc)
+
+
+def cmd_stale(args: Namespace) -> None:
+    """List every source file in this project whose saved memories may be out of date (B15)."""
+    import os
+
+    from superlocalmemory.core import session_brief as sb
+    from superlocalmemory.core.config import SLMConfig
+    from superlocalmemory.storage.memory_write import memory_read
+    from superlocalmemory.truth import leases
+
+    root = (getattr(args, "project_dir", None) or os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+    ws = sb.read_workspace(root)
+    config = SLMConfig.load()
+    db_path = config.base_dir / "memory.db"
+    if not ws.root or not db_path.exists():
+        print("No project here, or no memory store.")
+        return
+    found = 0
+    with memory_read(db_path) as conn:
+        for item in leases.stale(conn, config.active_profile, limit=5000):
+            rel = sb._inside(str(item.get("file") or item.get("locator") or ""), ws.root)
+            if rel is not None:
+                found += 1
+                print(f"[source {item.get('state', 'changed')}] {rel}")
+    print(f"{found} files." if found else "Nothing is out of date here.")
 
 
 def cmd_run_log_relabel(args: Namespace) -> None:

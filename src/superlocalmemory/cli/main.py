@@ -934,6 +934,10 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     codex_p.add_argument("--dry-run", action="store_true", help="Validate without writing user files")
     add_json_flag(codex_p, "Output structured JSON (assets and hooks)")
 
+    stale_p = sub.add_parser("stale", help="List the source files whose saved memories may be out of date")
+    stale_p.add_argument("--project-dir", default=None, help="The project folder (default: here)")
+    add_json_flag(stale_p, "Output structured JSON")
+
     rl_p = sub.add_parser("run-log-relabel", help="Mark agent-run log memories as run_log")
     rl_p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Only count")
     rl_p.add_argument("--down", action="store_true", help="Undo: restore the earlier kinds")
@@ -949,6 +953,11 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     ctx_p.add_argument(
         "--full", action="store_true",
         help="Use full engine path (slower, requires Ollama). Default is fast SQLite path.",
+    )
+    ctx_p.add_argument(
+        "--lite", action="store_true",
+        help="A short start: two relevant memories, no profile summary (a second start in the "
+             "same folder moments after a full one, e.g. a subagent).",
     )
     ctx_p.add_argument(
         "--query-stdin", action="store_true",

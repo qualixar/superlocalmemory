@@ -260,9 +260,9 @@ def test_open_disputes_are_named_here_and_counted_elsewhere(truth, tmp_path) -> 
 def test_changed_source_files_inside_the_project_are_named(truth, tmp_path) -> None:
     _db, conn, *_ = truth
     inside = sb.Workspace(root=str(tmp_path), name="p", keys=("p",))
+    # 4.2.42 (B15): one line however many files; "slm stale" lists them.
     assert sb._stale_notes(conn, "default", inside) == [
-        "[source changed] config.yaml: a memory saved from it may be out of date; re-read "
-        "the file before relying on it"]
+        '[source changed] 1 files changed since saved memories; run "slm stale" to list.']
     outside = sb.Workspace(root=str(tmp_path / "elsewhere"), name="e", keys=("e",))
     assert sb._stale_notes(conn, "default", outside) == []
 

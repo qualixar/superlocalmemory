@@ -182,6 +182,41 @@ def lifecycle_marker(data):
     return mdir / ("slm-init-" + digest)
 
 
+def write_marker(marker, cwd, full, t=None):
+    """Record this conversation's start: its folder, when, and whether it was a full start (B15)."""
+    if marker is None:
+        return
+    try:
+        marker.write_text(json.dumps({"cwd": cwd or "", "t": time.time() if t is None else t,
+                                      "full": bool(full)}), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def recent_full_start(cwd, current_marker, window=600):
+    """True when another conversation had a FULL start in the same folder in the last window
+    seconds (a subagent, B15). No subagent flag is verified in the payload; this is the time rule."""
+    if not cwd:
+        return False
+    mdir = marker_dir()
+    now = time.time()
+    try:
+        names = [p for p in mdir.iterdir() if p.name.startswith("slm-init-") and p.suffix == ""]
+    except OSError:
+        return False
+    for path in names:
+        if current_marker is not None and path.name == current_marker.name:
+            continue
+        try:
+            info = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if (isinstance(info, dict) and info.get("full") is True and info.get("cwd") == cwd
+                and 0 <= now - float(info.get("t", 0)) < window):
+            return True
+    return False
+
+
 def already_past_first_turn(data):
     """True when this conversation already has prior turns (prevents duplicate init)."""
     inv = data.get("invocationNum")
@@ -291,6 +326,9 @@ def main():
             if marker and marker.exists():
                 print(json.dumps({"injectSteps": []}))
                 return
+            lite = recent_full_start(cwd, marker)
+            if lite:
+                enriched["lite"] = True
             mandate_rc, mandate_raw = slm_exec("mandate", enriched, timeout=6, deadline=init_deadline)
             start_rc, start_raw = slm_exec("start", enriched, timeout=6, deadline=init_deadline)
             mandate_out = extract_context(mandate_raw) if mandate_rc == 0 else ""
@@ -299,10 +337,7 @@ def main():
             # Mark initialization complete ONLY when start exited 0 (handles both
             # silent success and failed-with-output accurately).
             if marker and start_rc == 0:
-                try:
-                    marker.write_text("1", encoding="utf-8")
-                except OSError:
-                    pass
+                write_marker(marker, cwd, full=not lite)
         finally:
             if claim is not None:
                 try:
