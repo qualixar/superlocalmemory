@@ -260,6 +260,10 @@ def main():
             enriched["session_id"] = session_id
         if cwd:
             enriched["cwd"] = cwd
+        # 4.2.42 (B4): the current prompt reaches slm hook start on stdin (never argv).
+        start_prompt = extract_user_prompt(data)
+        if start_prompt:
+            enriched["prompt"] = start_prompt
 
         if (marker and marker.exists()) or already_past_first_turn(data):
             parked = take_cue(marker)

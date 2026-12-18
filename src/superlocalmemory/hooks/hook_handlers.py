@@ -379,9 +379,12 @@ def _hook_start() -> None:
     # server (parallel Claude/Codex starts), and orphans are already handled
     # by each MCP server's own parent watchdog and stdin-EOF monitor.
 
-    # Print session context (SQL-fast path, <500ms)
+    # Print session context (SQL-fast path, <500ms). 4.2.42 (B4): the query is the cleaned
+    # prompt, sent on stdin (never in argv); the folder name is a filter, never a query.
+    from superlocalmemory.core.relevance import clean_query
+
+    query = clean_query(_payload_prompt())
     project_dir = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
-    project_name = os.path.basename(project_dir)
     # The agent's session id reaches the context command so its injection
     # receipts can be grouped by session (4.2.30 D-14).
     child_env = dict(os.environ, SLM_CLIENT="claude-code")
@@ -390,8 +393,8 @@ def _hook_start() -> None:
         child_env["CLAUDE_SESSION_ID"] = session_id
     try:
         result = subprocess.run(
-            ["slm", "session-context", project_name],
-            capture_output=True, text=True, env=child_env,
+            ["slm", "session-context", "--query-stdin"],
+            input=query, capture_output=True, text=True, env=child_env,
             timeout=max(0.5, deadline.remaining(reserve=0.5)),
         )
         if result.stdout.strip():
@@ -543,6 +546,21 @@ def _hook_checkpoint() -> None:
 # ---------------------------------------------------------------------------
 # 5. STOP — Stop hook (session end)
 # ---------------------------------------------------------------------------
+
+def _payload_prompt() -> str:
+    """``prompt`` from the hook's stdin payload (already buffered by ``handle_hook``), or ``""``."""
+    import io
+
+    stream = sys.stdin
+    if not isinstance(stream, io.StringIO):
+        return ""
+    try:
+        data = json.loads(stream.getvalue() or "{}")
+    except ValueError:
+        return ""
+    value = data.get("prompt") if isinstance(data, dict) else None
+    return value if isinstance(value, str) else ""
+
 
 def _payload_session_id() -> str:
     """``session_id`` from the hook's stdin payload, or ``""``.

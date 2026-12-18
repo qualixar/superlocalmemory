@@ -338,10 +338,10 @@ class TestHookStart:
         mock_run.return_value = MagicMock(stdout="context output", returncode=0)
         handle_hook("start")
 
-        # slm session-context should be called with project basename
+        # 4.2.42 (B4): the folder name is never the query; the prompt goes on stdin.
         mock_run.assert_called_once()
         args = mock_run.call_args[0][0]
-        assert args == ["slm", "session-context", "project"]
+        assert args == ["slm", "session-context", "--query-stdin"]
 
         out = capsys.readouterr().out
         assert "/my/custom/project" in out
