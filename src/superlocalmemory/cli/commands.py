@@ -766,6 +766,7 @@ def dispatch(args: Namespace) -> None:
         "hooks": cmd_hooks,
         "codex": cmd_codex,
         "session-context": cmd_session_context,
+        "run-log-relabel": cmd_run_log_relabel,
         "session": cmd_session,  # #49: local session open/close for hooks
         "observe": cmd_observe,
         # V3.3 commands
@@ -2123,6 +2124,8 @@ def cmd_remember(args: Namespace) -> None:
         extra = {"preserve_unprocessable": True, "preserve_server_error": sync_mode}
         if replaces is not None:
             body["replaces"] = replaces
+        if (getattr(args, "project", "") or "").strip():
+            body["metadata"] = {"project": args.project.strip()}
         if (getattr(args, "speaker", "") or "").strip():
             body["speaker"] = args.speaker.strip()
         if slot_claim is not None:  # sent only when set, so a plain command keeps its key
@@ -3234,6 +3237,7 @@ _COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("profile", "Manage workspaces/profiles (add, switch, list)"),
         ("session", "Open/close a work session"),
         ("session-context", "Pre-stage session context for hooks"),
+        ("run-log-relabel", "Mark agent-run log memories as run_log (so they are never injected)"),
     ]),
     ("Multi-device mesh", [
         ("mesh", "Inspect/manage the cross-device memory mesh"),
@@ -5455,6 +5459,32 @@ def cmd_session_context(args: Namespace) -> None:
 
     except Exception as exc:
         logger.debug("session-context (fast) failed: %s", exc)
+
+
+def cmd_run_log_relabel(args: Namespace) -> None:
+    """Mark the memories an external agent run saved as ``run_log`` (4.2.42, B13); ``--down`` undoes.
+
+    ``--dry-run`` only counts. The store is changed only by this command, never at startup."""
+    from superlocalmemory.core.config import SLMConfig
+    from superlocalmemory.storage.memory_write import memory_write
+    from superlocalmemory.storage.migrations import M088_run_log_kind as m088
+
+    db_path = SLMConfig.load().base_dir / "memory.db"
+    if not db_path.exists():
+        print("No memory store found.", file=sys.stderr)
+        sys.exit(1)
+    with memory_write(db_path) as conn:  # the sanctioned, serialised writer
+        if getattr(args, "dry_run", False):
+            n, text = m088.count_matches(conn), "facts would be marked run_log."
+        elif getattr(args, "down", False):
+            n, text = m088.down(conn), "facts restored."
+        else:
+            n, text = m088.up(conn), "facts marked run_log."
+    if getattr(args, "json", False):
+        from superlocalmemory.cli.json_output import json_print
+        json_print("run-log-relabel", data={"facts": n, "result": text})
+    else:
+        print(f"{n} {text}")
 
 
 def _session_query(args) -> str:

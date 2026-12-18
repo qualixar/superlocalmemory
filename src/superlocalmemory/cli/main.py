@@ -505,6 +505,10 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
              "Rules and decisions saved this way load at the start of later sessions.",
     )
     remember_p.add_argument(
+        "--project", default="",
+        help="The project this memory belongs to (saved in its metadata, as the session start reads it).",
+    )
+    remember_p.add_argument(
         "--replaces", default=None,
         help="Id of an earlier memory this one replaces (a fact_id or memory_id "
              "from remember or recall). The old one stops being returned; undo "
@@ -929,6 +933,11 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     codex_p.add_argument("action", nargs="?", default="status", choices=["install", "remove", "status"])
     codex_p.add_argument("--dry-run", action="store_true", help="Validate without writing user files")
     add_json_flag(codex_p, "Output structured JSON (assets and hooks)")
+
+    rl_p = sub.add_parser("run-log-relabel", help="Mark agent-run log memories as run_log")
+    rl_p.add_argument("--dry-run", dest="dry_run", action="store_true", help="Only count")
+    rl_p.add_argument("--down", action="store_true", help="Undo: restore the earlier kinds")
+    add_json_flag(rl_p, "Output structured JSON")
 
     ctx_p = sub.add_parser("session-context", help="Print session context (for hooks)")
     ctx_p.add_argument("query", nargs="?", default="", help="Optional context query")

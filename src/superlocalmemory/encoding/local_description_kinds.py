@@ -10,7 +10,11 @@ import logging
 import time
 from urllib.parse import urlsplit
 
-from superlocalmemory.storage.memory_kinds import KindAssignment, KindSource, parse_kind
+from superlocalmemory.storage.memory_kinds import (
+    KindAssignment,
+    KindSource,
+    parse_assignable_kind,
+)
 
 logger = logging.getLogger(__name__)
 MODEL_BUDGET_SECONDS = 0.8
@@ -85,11 +89,11 @@ def _ollama_request(host, model, content, *, timeout):
 
 def _post(host, model, content, timeout):
     from superlocalmemory.core.outbound_http import post_json
-    from superlocalmemory.storage.memory_kinds import MemoryKind
+    from superlocalmemory.storage.memory_kinds import ASSIGNABLE_KINDS
 
     if not loopback_host(host) or cloud_tag(model):
         raise ValueError('kind classification requires an on-device model')
-    choices = ', '.join(k.value for k in MemoryKind)
+    choices = ', '.join(k.value for k in ASSIGNABLE_KINDS)
     payload = {'model': model, 'stream': False, 'format': 'json', 'think': False,
                'keep_alive': '5m', 'options': {'num_predict': 30, 'num_ctx': 2048},
                'messages': [{'role': 'system', 'content':
@@ -133,7 +137,7 @@ class LocalDescriptionKinds:
                 break
             try:
                 raw = self.request(host, llm.model, fact.content, timeout=remaining)
-                kind = parse_kind(raw.get('kind'))
+                kind = parse_assignable_kind(raw.get('kind'))
                 if kind is not None:
                     from superlocalmemory.encoding.memory_kind_classifier import decide
                     from superlocalmemory.encoding.memory_kind_rules import cue_kind

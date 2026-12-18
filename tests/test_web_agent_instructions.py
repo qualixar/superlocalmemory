@@ -61,7 +61,7 @@ def test_every_error_code_the_instructions_name_is_one_the_gateway_sends():
 def test_the_kinds_offered_are_real_and_leave_out_correction():
     listed = re.search(r"Pass kind as one of: ([a-z, ]+)\.", _block("Full")).group(1)
     kinds = {kind.strip() for kind in listed.split(",")}
-    assert kinds == {k.value for k in MemoryKind} - {"correction"}
+    assert kinds == {k.value for k in MemoryKind} - {"correction", "run_log"}  # run_log: explicit writers only
 
 
 def test_the_setup_prompt_carries_the_agent_skill_word_for_word():

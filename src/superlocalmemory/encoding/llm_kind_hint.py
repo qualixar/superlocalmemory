@@ -26,12 +26,13 @@ from superlocalmemory.encoding.memory_kind_recipe import LLM_RECIPE
 from superlocalmemory.storage.memory_kinds import (
     KindAssignment,
     KindSource,
+    ASSIGNABLE_KINDS,
     MemoryKind,
-    parse_kind,
+    parse_assignable_kind,
 )
 from superlocalmemory.storage.models import AtomicFact
 
-_KIND_CHOICES = "|".join(kind.value for kind in MemoryKind)
+_KIND_CHOICES = "|".join(kind.value for kind in ASSIGNABLE_KINDS)
 KIND_INSTRUCTION = (
     f'Also give each fact a "kind": one of {_KIND_CHOICES} '
     "(rule = a standing instruction; decision = a choice that was made; procedure = "
@@ -61,7 +62,7 @@ def hint_from_item(item: Any) -> KindAssignment | None:
     """The suggestion an extracted item carries, or None for a missing or unknown kind."""
     if not isinstance(item, dict):
         return None
-    kind = parse_kind(item.get("kind"))
+    kind = parse_assignable_kind(item.get("kind"))
     if kind is None:
         return None
     return KindAssignment(kind, KindSource.MODEL_LLM, None, LLM_RECIPE)

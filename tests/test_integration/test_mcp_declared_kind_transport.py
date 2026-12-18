@@ -436,7 +436,8 @@ def test_forged_metadata_through_the_proxy_confirms_no_kind(lane):
 def test_confirmed_rules_and_decisions_are_loaded_at_session_start(lane):
     # Loaded as STANDING facts (because they are confirmed), not merely as
     # recall hits: on a store this small every memory is a recall hit.
-    out = lane.tool("session_init", query="unrelated starting topic")
+    out = lane.tool("session_init",
+                    query="fixture record assigned verification code synthetic-kestrel")
     context = str(out.get("context", ""))
     for kind in ("rule", "decision"):
         marker = (f"fact_id={lane.saved[kind]['fact_ids'][0]}, "

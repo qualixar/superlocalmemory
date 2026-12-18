@@ -35,7 +35,10 @@ from enum import Enum
 
 
 class MemoryKind(str, Enum):
-    """The nine kinds a memory can be tagged with (LLD §2)."""
+    """The kinds a memory can be tagged with (LLD §2): nine for knowledge, plus ``run_log``.
+
+    ``run_log`` (4.2.42) marks what an agent run left behind. Only an explicit write sets it; no
+    classifier or model ever assigns it, and no injection reads it."""
 
     SEMANTIC = "semantic"
     EPISODIC = "episodic"
@@ -46,6 +49,7 @@ class MemoryKind(str, Enum):
     PROCEDURE = "procedure"
     PROSPECTIVE = "prospective"
     CORRECTION = "correction"
+    RUN_LOG = "run_log"
 
 
 class KindSource(str, Enum):
@@ -94,6 +98,7 @@ COARSE: dict[MemoryKind, str] = {
     MemoryKind.PROCEDURE: "semantic",
     MemoryKind.PROSPECTIVE: "prospective",
     MemoryKind.CORRECTION: "semantic",
+    MemoryKind.RUN_LOG: "episodic",
 }
 
 #: Pre-4.1.19 ``fact_type`` spellings (including two retired names, M046/M048)
@@ -122,6 +127,7 @@ LABELS: dict[MemoryKind, str] = {
     MemoryKind.PROCEDURE: "How-to",
     MemoryKind.PROSPECTIVE: "Plan or to-do",
     MemoryKind.CORRECTION: "Correction",
+    MemoryKind.RUN_LOG: "Run log",
 }
 
 #: Free-form synonyms a caller might type, normalised to one of the nine
@@ -129,6 +135,7 @@ LABELS: dict[MemoryKind, str] = {
 #: normalised (lower-case, hyphens not underscores) — ``parse_kind`` performs
 #: the same normalisation on its input before looking a value up here.
 ALIASES: dict[str, MemoryKind] = {
+    "run-log": MemoryKind.RUN_LOG,
     "fact": MemoryKind.SEMANTIC,
     "knowledge": MemoryKind.SEMANTIC,
     "event": MemoryKind.EPISODIC,
@@ -192,6 +199,16 @@ def parse_kind(value: object) -> MemoryKind | None:
     except ValueError:
         pass
     return ALIASES.get(normalized)
+
+
+#: What a classifier or model may choose from: every kind but ``run_log``.
+ASSIGNABLE_KINDS: tuple[MemoryKind, ...] = tuple(k for k in MemoryKind if k is not MemoryKind.RUN_LOG)
+
+
+def parse_assignable_kind(value: object) -> MemoryKind | None:
+    """``parse_kind`` for a model's or rule's answer: ``run_log`` is refused (None)."""
+    kind = parse_kind(value)
+    return None if kind is MemoryKind.RUN_LOG else kind
 
 
 def is_confirmed(source: str | None) -> bool:
