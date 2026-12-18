@@ -59,8 +59,11 @@ def test_valid_kind_becomes_model_llm_hint() -> None:
     assert decision.fact_type is FactType.SEMANTIC and rule.fact_type is FactType.SEMANTIC
     system = llm.generate.call_args.kwargs["system"]
     assert '"kind"' in system
-    for kind in MemoryKind:
+    from superlocalmemory.storage.memory_kinds import ASSIGNABLE_KINDS
+
+    for kind in ASSIGNABLE_KINDS:
         assert kind.value in system
+    assert MemoryKind.RUN_LOG.value not in system, "a model may not assign run_log (4.2.42, B13)"
 
 
 def test_invalid_kind_ignored() -> None:
