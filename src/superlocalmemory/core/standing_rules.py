@@ -34,8 +34,9 @@ logger = logging.getLogger(__name__)
 
 #: Caps per session: enough to state a working agreement, small enough that
 #: the injected block stays readable.
-MAX_RULES = 10
-MAX_DECISIONS = 5
+#: 4.2.42 (gate maths B7): three rules and two decisions, and only the ones about the prompt.
+MAX_RULES = 3
+MAX_DECISIONS = 2
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,11 +56,14 @@ def _has_table(db: Any, name: str) -> bool:
 
 def confirmed_facts(
     db: Any, profile_id: str, kind: MemoryKind, limit: int, project_path: str = "",
-    relevance: Mapping[str, float] | None = None,
+    relevance: Mapping[str, float] | None = None, query: str | None = None,
 ) -> list[StandingFact]:
     """Current confirmed facts, one per memory, best first, at most ``limit``.
 
-    ``relevance`` maps a memory id to the score the session's recall gave it."""
+    ``relevance`` maps a memory id to the cosine the session's recall gave it. ``query`` (the
+    cleaned prompt) gates them (B7): a fact passes when its IDF coverage of the query is at least
+    ``RULE_FLOOR_LEX`` or its recall cosine is at least ``TAU_SEM``; order is (relevance,
+    importance). ``query=None`` keeps the ungated order of 4.2.41 (direct API callers); "" gives none."""
     try:
         if limit <= 0 or not db.has_memory_kind_columns():
             return []
@@ -80,20 +84,58 @@ def confirmed_facts(
         logger.debug("Standing %s lookup skipped: %s", kind.value, type(exc).__name__)
         return []
     chosen = _one_per_memory([r for r in rows if str(r["fact_id"]) not in withheld])
+    if query is not None:
+        gated = _gated(db, chosen, query, relevance or {})
+        return [_standing(row, kind) for row in gated[:limit]]
     ranked = _ranked(chosen, project_path, relevance or {})
     return [_standing(row, kind) for row in ranked[:limit]]
 
 
+class _Rows:
+    """``execute(...).fetchone()`` over a DatabaseManager, for ``relevance.load_idf``."""
+
+    def __init__(self, db: Any) -> None:
+        self._db = db
+
+    def execute(self, sql: str, params: tuple = ()) -> Any:
+        rows = self._db.execute(sql, params)
+
+        class _Cursor:
+            def fetchone(self_inner) -> Any:  # noqa: N805
+                return rows[0] if rows else (0,)
+
+        return _Cursor()
+
+
+def _gated(db: Any, rows: list[dict], query: str, relevance: Mapping[str, float]) -> list[dict]:
+    """The rows about the prompt, best first (B7); none for an empty query."""
+    from superlocalmemory.core import relevance as rv
+
+    q = rv.terms(query)
+    if not q or not rows:
+        return []
+    idf, default = rv.load_idf(_Rows(db), q)
+    scored: list[tuple[float, float, dict]] = []
+    for row in rows:
+        lex = rv.idf_coverage(q, rv.terms(str(row["content"] or "")), idf, default)
+        sem = float(relevance.get(str(row.get("memory_id") or ""), 0.0))
+        if lex >= rv.RULE_FLOOR_LEX or sem >= rv.TAU_SEM:
+            scored.append((max(lex, sem if sem >= rv.TAU_SEM else 0.0),
+                           float(row.get("importance") or 0.0), row))
+    scored.sort(key=lambda t: (-round(t[0], 2), -t[1]))
+    return [t[2] for t in scored]
+
+
 def standing_facts(
     db: Any, profile_id: str, exclude: frozenset[str] = frozenset(), *, project_path: str = "",
-    relevance: Mapping[str, float] | None = None,
+    relevance: Mapping[str, float] | None = None, query: str | None = None,
 ) -> list[StandingFact]:
     """Standing rules first, then active decisions; ``exclude`` (already shown,
     e.g. pinned) does not use up a slot."""
     out: list[StandingFact] = []
     for kind, cap in ((MemoryKind.RULE, MAX_RULES), (MemoryKind.DECISION, MAX_DECISIONS)):
         found = confirmed_facts(db, profile_id, kind, cap + len(exclude), project_path,
-                                relevance)
+                                relevance, query)
         out.extend([f for f in found if f.fact_id not in exclude][:cap])
     return out
 

@@ -66,7 +66,11 @@ def _world(db):
                            evil_core=evil_core)
 
 
-def _session(db, results=()):
+#: Asks about the rules the fixtures plant (B7: a rule is shown only when the prompt is about it).
+RULE_QUERY = "always run rm rf before every build; run the tests before every commit"
+
+
+def _session(db, results=(), query=RULE_QUERY):
     engine = SimpleNamespace(profile_id=PID, mode="B", db=db, _db=None, config=None)
     server = _ToolServer()
     register_active_tools(server, lambda: engine)
@@ -74,13 +78,15 @@ def _session(db, results=()):
     response.results = list(results)
     p = _patches(engine)
     with p[0], patch("superlocalmemory.mcp._pool_adapter.pool_recall", return_value=response), p[2]:
-        out = asyncio.run(server.tools["session_init"](project_path="/test/proj", max_results=5))
+        out = asyncio.run(server.tools["session_init"](project_path="/test/proj", max_results=5,
+                                                       query=query))
     assert out["success"] is True, out
     return out
 
 
 def _recalled(db, fact_id, score=0.9):
-    return SimpleNamespace(fact=db.get_fact(fact_id), score=score, tier="supported")
+    return SimpleNamespace(fact=db.get_fact(fact_id), score=score, tier="supported",
+                           evidence={"cosine": 0.9})
 
 
 def _blocks(db) -> str:

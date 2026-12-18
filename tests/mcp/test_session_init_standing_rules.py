@@ -42,13 +42,14 @@ def _fact(db, content, kind=None, source=None, *, created="2026-10-01T10:00:00+0
     return fact_id
 
 
-def _context(db, config=None) -> str:
+def _context(db, config=None, query="") -> str:
     engine = SimpleNamespace(profile_id="default", mode="B", db=db, _db=None, config=config)
     server = _ToolServer()
     register_active_tools(server, lambda: engine)
     p = _patches(engine)
     with p[0], p[1], p[2]:
-        result = asyncio.run(server.tools["session_init"](project_path="/test/proj"))
+        result = asyncio.run(server.tools["session_init"](project_path="/test/proj",
+                                                       query=query))
     assert result["success"] is True, result
     return result.get("context", "")
 
@@ -56,7 +57,8 @@ def _context(db, config=None) -> str:
 def test_confirmed_rules_and_decisions_reach_the_session(db) -> None:
     _fact(db, "Always run the full suite once before a release.", "rule", "caller")
     _fact(db, "We chose a 3 second recall ceiling.", "decision", "user")
-    context = _context(db)
+    context = _context(db, query="always run the full suite once before a release, "
+                                 "we chose a 3 second recall ceiling")
     assert "Always run the full suite once before a release." in context
     assert "We chose a 3 second recall ceiling." in context
 
@@ -76,7 +78,7 @@ def test_suggested_archived_and_replaced_rules_are_never_injected(db) -> None:
 
 def test_a_cold_rule_still_counts(db) -> None:
     _fact(db, "Never print API keys in logs.", "rule", "caller", lifecycle="cold")
-    assert "Never print API keys in logs." in _context(db)
+    assert "Never print API keys in logs." in _context(db, query="never print API keys in logs")
 
 
 def test_flag_off(db) -> None:
@@ -85,11 +87,11 @@ def test_flag_off(db) -> None:
     assert "full suite once" not in _context(db, config)
 
 
-def test_cap_10_and_no_duplicates_of_pinned(db) -> None:
+def test_cap_3_and_no_duplicates_of_pinned(db) -> None:
     ids = [_fact(db, f"Rule number {i:02d} for every session.", "rule", "caller",
                  created=f"2026-10-01T10:{i:02d}:00+00:00") for i in range(12)]
     db.set_pinned(ids[-1], True)
-    context = _context(db)
+    context = _context(db, query="rule number for every session")
     assert context.count("Rule number 11 for every session.") == 1      # pinned, once
     shown = [i for i in range(12) if f"Rule number {i:02d} " in context]
-    assert shown == list(range(1, 12))  # the pin + the 10 newest other rules
+    assert shown == [8, 9, 10, 11]  # the pin + the 3 newest other rules (4.2.42: 3 rules, B7)

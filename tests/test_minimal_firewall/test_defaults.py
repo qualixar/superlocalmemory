@@ -171,7 +171,8 @@ def _session_init(db, results):
     response.results = list(results)
     p = _patches(engine)
     with p[0], patch("superlocalmemory.mcp._pool_adapter.pool_recall", return_value=response), p[2]:
-        out = asyncio.run(server.tools["session_init"](project_path="/test/proj", max_results=5))
+        out = asyncio.run(server.tools["session_init"](project_path="/test/proj", max_results=5,
+                                                       query="run the full test suite before every release"))
     assert out["success"] is True, out
     return out
 
@@ -194,7 +195,7 @@ def test_a_web_rule_and_a_web_pin_are_held_while_the_memory_is_still_seen(tmp_pa
     assert PLANTED in shown and PLANTED + " (pin me)" in shown
     # and recall delivers a web memory at session start as evidence, never as a standing rule
     out = _session_init(db, [SimpleNamespace(fact=db.get_fact(web_rule), score=0.9,
-                                             tier="supported")])
+                                             tier="supported", evidence={"cosine": 0.9})])
     row = {r["fact_id"]: r for r in out["memories"]}[web_rule]
     assert row["source_type"] == "recall" and row["is_core"] is False and row["untrusted"] is True
 

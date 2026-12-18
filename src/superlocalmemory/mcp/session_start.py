@@ -77,17 +77,18 @@ def _relevant(response, recall_cfg, max_age_days, query=""):
 
 
 def _recall_relevance(response) -> dict[str, float]:
-    """Memory id -> best score this session's recall gave any of its facts:
-    which standing rules matter to this session, at no extra cost."""
+    """Memory id -> best raw cosine this session's recall measured for any of its facts
+    (4.2.42: a real relevance, not the rank score): which standing rules matter to this session."""
     scores: dict[str, float] = {}
     for result in getattr(response, "results", None) or []:
         memory_id = str(getattr(result.fact, "memory_id", "") or "")
-        if memory_id:
-            scores[memory_id] = max(scores.get(memory_id, 0.0), float(result.score or 0.0))
+        cos = (getattr(result, "evidence", None) or {}).get("cosine")
+        if memory_id and isinstance(cos, (int, float)):
+            scores[memory_id] = max(scores.get(memory_id, 0.0), float(cos))
     return scores
 
 
-def _priority_facts(engine, pid, project_path, response=None):
+def _priority_facts(engine, pid, project_path, response=None, query=""):
     from superlocalmemory.core import standing_rules
     from superlocalmemory.mcp import remote_visibility
 
@@ -102,7 +103,7 @@ def _priority_facts(engine, pid, project_path, response=None):
             standing = list(
                 standing_rules.standing_facts(
                     engine.db, pid, frozenset(f.fact_id for f in pins), project_path=project_path,
-                    relevance=_recall_relevance(response),
+                    relevance=_recall_relevance(response), query=query,
                 )
             )
     except Exception as exc:
@@ -355,7 +356,7 @@ async def session_init(
             # 4.2.17: Jev orders them when the person chose Jev reordering
             # (core/session_jev: order only, 1.5 s budget, never hides anything).
             relevant = await asyncio.to_thread(_jev_ordered, engine, the_query, relevant)
-            pins, standing, upcoming = _priority_facts(engine, pid, project_path, response)
+            pins, standing, upcoming = _priority_facts(engine, pid, project_path, response, the_query)
             rendered, stored = await asyncio.to_thread(
                 _deliver_session, engine, named, pid, sid, the_query, response, pins,
                 standing, relevant, max_results, client, begun_)

@@ -70,7 +70,7 @@ def _session(db, results=()) -> dict:
     with p[0], patch("superlocalmemory.mcp._pool_adapter.pool_recall",
                      return_value=response), p[2]:
         out = asyncio.run(server.tools["session_init"](project_path="/test/proj",
-                                                       max_results=5))
+                                                       max_results=5, query="rule"))
     assert out["success"] is True, out
     return out
 

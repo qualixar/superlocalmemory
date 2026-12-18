@@ -32,7 +32,7 @@ def test_unrelated_project_rules_are_filtered_before_the_cap(db):
             "WHERE memory_id=(SELECT memory_id FROM atomic_facts WHERE fact_id=?)",
             (fid,),
         )
-    context = _context(db)
+    context = _context(db, query="rule for this project")
     assert "Rule for this project." in context
     assert "Global rule:" in context
     assert "Foreign project rule" not in context
