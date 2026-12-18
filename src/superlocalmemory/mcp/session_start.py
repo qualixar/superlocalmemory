@@ -177,6 +177,12 @@ def _item(fact, *, pinned=False, source, score=0.0, tier="", rel=0.0, rel_kind="
     )
 
 
+#: 4.2.42 (B5): session_init sends at most INIT_CAP_BYTES (6000) in context + rows. The context
+#: block gets 4000; the memory rows at most INIT_MAX_ROWS rows and 1920 bytes.
+INIT_CONTEXT_CAP_BYTES = 4000
+INIT_ROWS_CAP_BYTES = 1920
+
+
 def _context(engine, named, response, memories, cfg):
     try:
         # WS-4: each unit says how far to trust it (disputes, changed sources).
@@ -188,19 +194,25 @@ def _context(engine, named, response, memories, cfg):
     except Exception as exc:  # presentation only: never fail a session start
         shared.logger.debug("session_init standing skipped: %s", exc)
     memories = _stamped(engine, memories)
+    from superlocalmemory.core import relevance as rv
+
+    soft = ""
     try:
-        context = render_context(
-            memories, mode=str(getattr(engine, "mode", "B")).upper(), cfg=cfg, wrap=True
-        )
-    except Exception:
-        context = ""
-    try:
-        soft = shared._soft_prompt_for(engine, named)
-        if soft:
-            context = f"{soft}\n\n{context}" if context else soft
+        soft = rv.cut_words(str(shared._soft_prompt_for(engine, named) or ""), 400)
     except Exception as exc:
         shared.logger.warning("session_init soft-prompt injection failed: %s", exc)
     check = shared._answer_check_prefix(response)
+    check = check if isinstance(check, str) else ""
+    spent = sum(len(x.encode("utf-8")) + 2 for x in (soft, check) if x)
+    try:
+        context = render_context(
+            memories, mode=str(getattr(engine, "mode", "B")).upper(), cfg=cfg, wrap=True,
+            cap_bytes=max(600, INIT_CONTEXT_CAP_BYTES - spent), mem_max_chars=400,
+        )
+    except Exception:
+        context = ""
+    if soft:
+        context = f"{soft}\n\n{context}" if context else soft
     return f"{check}\n\n{context}" if check and context else check or context
 
 
@@ -216,34 +228,41 @@ def _stamped(engine, memories):
         return memories
 
 
-def _memory_rows(memories, relevant, max_results, cfg):
-    """Rows for what the context carries. Pins and standing rules have caps of
-    their own; 4.2.14: they no longer use up the recall rows' ``max_results``
-    (with ten rules, recall's relevant memories used to get no row at all)."""
+def _memory_rows(memories, relevant, max_results, cfg, context=""):
+    """Rows for what the context carries (4.2.42, B5): at most INIT_MAX_ROWS, each the fact id and a
+    160-character preview cut at a word. A fact whose text is already in ``context`` is its id only
+    (its text is never sent twice). Pins and standing rules keep their place in front of recall."""
+    import json
+
+    from superlocalmemory.core import relevance as rv
+
     contracts = {r.fact.fact_id: r for r in relevant[:max_results]}
     priority = [m for m in memories if m.source_type != "recall"]
     recalled = [m for m in memories if m.source_type == "recall"][:max_results]
+    # Recall keeps up to three rows even when pins and standing rules are many (4.2.14 rule).
+    priority = priority[: max(0, rv.INIT_MAX_ROWS - min(len(recalled), 3))]
     rows = []
     for position, memory in enumerate(priority + recalled, start=1):
+        if len(rows) >= rv.INIT_MAX_ROWS:
+            break
         if is_low_quality(memory.content):
             continue
         contract = contracts.get(memory.fact_id)
-        confidence = getattr(contract, "memory_confidence", None)
-        rows.append(
-            {
-                "fact_id": memory.fact_id,
-                "content": clamp_content(sanitize_untrusted_content(memory.content), cfg),
-                "score": memory.score,
-                "relevance_score": getattr(contract, "relevance_score", memory.score),
-                "ranking_score": getattr(contract, "ranking_score", None),
-                "confidence": confidence,
-                "memory_confidence": confidence,
-                "rank_position": getattr(contract, "rank_position", position),
-                "is_core": memory.is_core,
-                "untrusted": True,
-                "source_type": memory.source_type,
-            }
-        )
+        text = sanitize_untrusted_content(memory.content)
+        row = {
+            "fact_id": memory.fact_id,
+            "rank_position": getattr(contract, "rank_position", position),
+            "is_core": memory.is_core,
+            "source_type": memory.source_type,
+            "untrusted": True,
+        }
+        if memory.score_kind in ("sem", "lex"):
+            row["rel"] = round(memory.rel, 2)
+        if text[:48] not in context:
+            row["preview"] = rv.cut_words(text, rv.INIT_PREVIEW_CHARS)
+        rows.append(row)
+    while rows and len(json.dumps(rows, separators=(",", ":")).encode("utf-8")) > INIT_ROWS_CAP_BYTES:
+        rows.pop()
     return rows
 
 
@@ -291,7 +310,7 @@ def _envelope(
         "context": context,
         "memories": memories,
         "memory_count": len(memories),
-        "core_memory": [m["content"] for m in memories if m.get("is_core")],
+        "core_memory": [m["preview"] for m in memories if m.get("is_core") and m.get("preview")],
         "degraded_mode": degraded,
         "retrieval_mode": "emergency_fts5_bm25" if degraded else "hybrid_candidate_fusion",
         **forward_recall_metadata(response),
@@ -391,9 +410,8 @@ def _render_session(engine, named, response, pins, standing, relevant, limit):
     cfg = getattr(getattr(engine, "config", None), "injection", None)
     cfg = cfg if isinstance(cfg, InjectionConfig) else None
     memories = _injectable(pins, standing, relevant, limit)
-    return _context(engine, named, response, memories, cfg), _memory_rows(
-        memories, relevant, limit, cfg
-    )
+    context = _context(engine, named, response, memories, cfg)
+    return context, _memory_rows(memories, relevant, limit, cfg, context)
 
 
 def _outcome_paths(engine):

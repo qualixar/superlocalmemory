@@ -124,7 +124,9 @@ def test_recall_rows_keep_their_place_in_the_session(db) -> None:
     out = _session(db, results=[hit])
     sources = [m["source_type"] for m in out["memories"]]
     assert "recall" in sources
-    assert sum(s.startswith("standing-") for s in sources) == standing_rules.MAX_RULES
+    # 4.2.42 (B5): at most 8 rows; recall keeps its place in front of the rules that overflow.
+    assert len(out["memories"]) <= 8
+    assert 0 < sum(s.startswith("standing-") for s in sources) <= standing_rules.MAX_RULES
 
 
 def test_newer_rules_of_other_projects_never_crowd_out_this_projects(db, monkeypatch) -> None:
