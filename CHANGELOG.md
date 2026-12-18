@@ -5,6 +5,12 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.44] - 2026-12-18
+
+### Changed
+- **Semantic relevance floor 0.65 to 0.60 (B3).** Measured with the real embedding model on 120 prompt-and-memory pairs (20 prompts, 27 relevant pairs): at 0.65 the gate kept 37% of the relevant memories; at 0.60 it keeps 78% at about the same precision (0.64 against 0.67), and 5 of 6 prompts with no relevant memory still inject nothing. `relevance_floor_sem` in the rules config sets it; an explicit value you saved is kept. The sweep is repeatable: `python scripts/relevance_check.py report --kind sem`.
+- **Known limit.** 20 prompts is a sanity check, not a statistical fit; the keyword floor (0.50) still has low recall on chat prompts.
+
 ## [4.2.43] - 2026-12-18
 
 The per-prompt recall hook now follows the same rules as the session start. In 4.2.42 it still asked for 15 results and injected 14 of them whatever the prompt said: 5,845 bytes on a real prompt in Claude Code.

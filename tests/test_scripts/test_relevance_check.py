@@ -36,7 +36,7 @@ def test_report_is_deterministic_from_the_fixture():
 
 def test_labels_hold_ids_numbers_and_labels_only():
     rows = _rows()
-    assert len(rows) == 120 and {set(r) == {"hash", "fact_id", "rel_lex", "label"} for r in rows} == {True}
+    assert len(rows) == 120 and {set(r) == {"hash", "fact_id", "rel_lex", "rel_sem", "label"} for r in rows} == {True}
     assert len({r["hash"] for r in rows}) == 20
 
 
@@ -44,3 +44,21 @@ def test_choose_tau_none_when_recall_never_reaches_target():
     mod = _mod()
     table = mod.sweep(_rows())
     assert mod.choose_tau(table) is None  # 4.2.42: lexical recall stays under 0.70 at every floor
+
+
+def test_semantic_floor_is_the_one_the_sweep_chooses():
+    """4.2.43 (B3): TAU_SEM was measured with the real embedding model (daemon stopped, 120 pairs).
+    0.65 kept 37% of the relevant facts; the highest floor with recall >= 0.70 is 0.60."""
+    from superlocalmemory.core import relevance as rv
+
+    mod = _mod()
+    table = mod.sweep(_rows(), kind="sem")
+    assert mod.choose_tau(table) == 0.60 == rv.TAU_SEM
+    at = {r["tau"]: r for r in table}
+    assert at[0.65]["recall"][0] < 0.40 and at[0.60]["recall"][0] >= 0.70
+    assert at[0.60]["empty_correct"][0] >= 0.80
+
+
+def test_the_lexical_sweep_is_unchanged():
+    mod = _mod()
+    assert [r["tau"] for r in mod.sweep(_rows())] == [0.30, 0.40, 0.50, 0.60]

@@ -49,7 +49,7 @@ def test_tie_breaks_on_importance():
 
 
 def test_all_below_floor_emits_empty():
-    c = [("a", Relevance(0.60, "sem"), 0.9), ("b", Relevance(0.40, "lex"), 0.9)]
+    c = [("a", Relevance(0.58, "sem"), 0.9), ("b", Relevance(0.40, "lex"), 0.9)]
     assert rv.gate(c) == ()
     assert rv.gate([]) == ()
 

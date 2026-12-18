@@ -13,8 +13,9 @@ Two steps, both read-only on the store (it is opened ``mode=ro``; nothing is wri
       TAU_LEX in the sweep, pair precision, pair recall and the empty-correct rate with Wilson
       95% intervals. It needs no store, so CI can regenerate the table.
 
-n = 20 prompts is a sanity check, not a statistical fit. The semantic floor (cosine) is NOT swept
-here: it needs the embedding model, which a script does not load.
+n = 20 prompts is a sanity check, not a statistical fit. The semantic floor (cosine) is swept with
+``--kind sem`` on scores measured offline: a script cannot load the model while the daemon owns it,
+so they were taken with the daemon stopped (launchctl bootout).
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from superlocalmemory.core import relevance as rv  # noqa: E402
 
 SWEEP_LEX = (0.30, 0.40, 0.50, 0.60)
+SWEEP_SEM = (0.40, 0.45, 0.50, 0.55, 0.60, 0.65, 0.70)
+_KINDS = {"lex": ("rel_lex", SWEEP_LEX), "sem": ("rel_sem", SWEEP_SEM)}
 Z = 1.96
 
 
@@ -72,20 +75,23 @@ def cmd_candidates(args: argparse.Namespace) -> int:
     return 0
 
 
-def sweep(rows: list[dict]) -> list[dict]:
-    """Table rows for each TAU_LEX over labelled pairs (``hash``, ``rel_lex``, ``label``)."""
+def sweep(rows: list[dict], kind: str = "lex") -> list[dict]:
+    """Table rows for each floor of ``kind`` ("lex" or "sem") over labelled pairs
+    (``hash``, ``rel_lex`` / ``rel_sem``, ``label``). The semantic scores (4.2.43) are raw
+    cosines measured with the real embedding model while the daemon was stopped."""
+    field, taus = _KINDS[kind]
     by_prompt: dict[str, list[dict]] = {}
     for r in rows:
         by_prompt.setdefault(r["hash"], []).append(r)
     has_relevant = {h for h, rs in by_prompt.items() if any(x["label"] for x in rs)}
     empty_prompts = [h for h in by_prompt if h not in has_relevant]
     table = []
-    for tau in SWEEP_LEX:
+    for tau in taus:
         kept = injected = 0
         tp = fp = fn = 0
         for h, rs in by_prompt.items():
-            top = max(x["rel_lex"] for x in rs)
-            keep = [x for x in rs if x["rel_lex"] >= max(tau, top - rv.REL_WINDOW)]
+            top = max(x[field] for x in rs)
+            keep = [x for x in rs if x[field] >= max(tau, top - rv.REL_WINDOW)]
             kept_ids = {id(x) for x in keep}
             for x in rs:
                 if id(x) in kept_ids:
@@ -95,40 +101,42 @@ def sweep(rows: list[dict]) -> list[dict]:
                     fn += 1
             injected += bool(keep) and h in has_relevant
         empty_ok = sum(1 for h in empty_prompts
-                       if not any(x["rel_lex"] >= max(tau, max(y["rel_lex"] for y in by_prompt[h])
+                       if not any(x[field] >= max(tau, max(y[field] for y in by_prompt[h])
                                                       - rv.REL_WINDOW) for x in by_prompt[h]))
-        table.append({"tau_lex": tau, "precision": wilson(tp, tp + fp), "recall": wilson(tp, tp + fn),
+        table.append({"tau": tau, "kind": kind, "precision": wilson(tp, tp + fp), "recall": wilson(tp, tp + fn),
                       "empty_correct": wilson(empty_ok, len(empty_prompts)),
                       "empty_n": len(empty_prompts), "pairs": len(rows)})
     return table
 
 
 def render(table: list[dict]) -> str:
+    name = "TAU_" + (table[0].get("kind", "lex") if table else "lex").upper()
     def cell(t: tuple[float, float, float]) -> str:
         return f"{t[0]:.2f} [{t[1]:.2f}, {t[2]:.2f}]"
-    lines = ["| TAU_LEX | pair precision | pair recall | empty-correct |", "|---|---|---|---|"]
+    lines = [f"| {name} | pair precision | pair recall | empty-correct |", "|---|---|---|---|"]
     for r in table:
-        lines.append(f"| {r['tau_lex']:.2f} | {cell(r['precision'])} | {cell(r['recall'])} | "
+        lines.append(f"| {r['tau']:.2f} | {cell(r['precision'])} | {cell(r['recall'])} | "
                      f"{cell(r['empty_correct'])} (n={r['empty_n']}) |")
     lines.append(f"\n{table[0]['pairs']} labelled pairs. n=20 is a sanity check, not a statistical fit. "
-                 "The semantic floor is not swept here.")
+                 "Semantic scores: raw cosine, nomic-embed-text-v1.5.")
     return "\n".join(lines)
 
 
 def choose_tau(table: list[dict], min_recall: float = 0.70) -> float | None:
-    """The highest TAU_LEX whose pair recall is at least ``min_recall``; None when none reaches it."""
-    ok = [r["tau_lex"] for r in table if r["recall"][0] >= min_recall]
+    """The highest floor whose pair recall is at least ``min_recall``; None when none reaches it."""
+    ok = [r["tau"] for r in table if r["recall"][0] >= min_recall]
     return max(ok) if ok else None
 
 
 def cmd_report(args: argparse.Namespace) -> int:
     rows = [json.loads(line) for line in Path(args.labels).read_text(encoding="utf-8").splitlines()
             if line.strip()]
-    table = sweep(rows)
+    table = sweep(rows, kind=args.kind)
     print(render(table))
     tau = choose_tau(table)
-    print("\nNo TAU_LEX in the sweep reaches pair recall 0.70: CONSTANT-FAIL, keep the default."
-          if tau is None else f"\nHighest TAU_LEX with recall >= 0.70: {tau:.2f}")
+    name = "TAU_" + args.kind.upper()
+    print(f"\nNo {name} in the sweep reaches pair recall 0.70: CONSTANT-FAIL, keep the default."
+          if tau is None else f"\nHighest {name} with recall >= 0.70: {tau:.2f}")
     return 0
 
 
@@ -144,6 +152,7 @@ def main() -> int:
     c.set_defaults(fn=cmd_candidates)
     r = sub.add_parser("report")
     r.add_argument("--labels", default="tests/fixtures/relevance_check_labels.jsonl")
+    r.add_argument("--kind", choices=sorted(_KINDS), default="lex")
     r.set_defaults(fn=cmd_report)
     args = ap.parse_args()
     return args.fn(args)

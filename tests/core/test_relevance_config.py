@@ -20,7 +20,7 @@ def _result(fid, text, cosine=None, score=0.9, days_old=0):
         fact=SimpleNamespace(fact_id=fid, content=text, created_at=created))
 
 
-CFG = {"relevance_floor_sem": 0.65, "relevance_floor_lex": 0.50}
+CFG = {"relevance_floor_sem": 0.60, "relevance_floor_lex": 0.50}
 
 
 def test_old_threshold_key_ignored_with_one_warning(tmp_path, caplog):
@@ -32,7 +32,7 @@ def test_old_threshold_key_ignored_with_one_warning(tmp_path, caplog):
         a = rules_engine.RulesEngine(config_path=path).get_recall_config()
         b = rules_engine.RulesEngine(config_path=path).get_recall_config()
     assert "relevance_threshold" not in a and "relevance_threshold" not in b
-    assert a["relevance_floor_sem"] == 0.65 and a["relevance_floor_lex"] == 0.50
+    assert a["relevance_floor_sem"] == 0.60 and a["relevance_floor_lex"] == 0.50
     warned = [r for r in caplog.records if "relevance_threshold is ignored" in r.getMessage()]
     assert len(warned) == 1
 
@@ -40,7 +40,7 @@ def test_old_threshold_key_ignored_with_one_warning(tmp_path, caplog):
 def test_defaults_have_floors_not_threshold():
     cfg = rules_engine.DEFAULT_RULES["auto_recall"]
     assert "relevance_threshold" not in cfg
-    assert (cfg["relevance_floor_sem"], cfg["relevance_floor_lex"]) == (0.65, 0.50)
+    assert (cfg["relevance_floor_sem"], cfg["relevance_floor_lex"]) == (0.60, 0.50)
 
 
 def test_relevant_uses_cosine_not_rank_score():

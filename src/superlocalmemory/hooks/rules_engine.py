@@ -29,7 +29,7 @@ DEFAULT_RULES = {
         "on_every_prompt": True,
         "max_memories_injected": 10,
         # 4.2.42: the floors are on a real relevance (cosine / IDF coverage), see core/relevance.
-        "relevance_floor_sem": 0.65,
+        "relevance_floor_sem": 0.60,
         "relevance_floor_lex": 0.50,
     },
     "auto_capture": {

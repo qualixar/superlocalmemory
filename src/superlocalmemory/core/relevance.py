@@ -24,7 +24,7 @@ from typing import TypeVar
 
 from superlocalmemory.core.topic_signature import _STOPWORDS as STOPWORDS
 
-TAU_SEM = 0.65
+TAU_SEM = 0.60  # 4.2.43 (B3): 120 real pairs, recall 0.78 (0.65 kept 0.37)
 TAU_LEX = 0.50
 REL_WINDOW = 0.10
 RULE_FLOOR_LEX = 0.25
