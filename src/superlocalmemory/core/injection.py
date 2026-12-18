@@ -505,9 +505,9 @@ def render_context(
 
     core_tokens = sum(estimate_tokens(m.content) for m in core)
     dynamic = clamp_to_budget(dynamic, max(0, budget - core_tokens), cfg)
-    dynamic = edge_order(dynamic, cfg)
     if max_dynamic is not None:
-        dynamic = dynamic[:max_dynamic]
+        dynamic = dynamic[:max_dynamic]  # the caller's order is the relevance order
+    dynamic = edge_order(dynamic, cfg)
 
     def shown(memory: InjectableMemory) -> str:
         text = sanitize_untrusted_content(memory.content)
@@ -580,11 +580,16 @@ def cap_text_bytes(text: str, cap: int) -> str:
     room = cap - len(mark.encode("utf-8"))
     if room <= 0:
         return ""
+    from superlocalmemory.core.relevance import cut_bytes
+
     kept: list[str] = []
     used = 0
     for line in text.split("\n"):
         size = len(line.encode("utf-8")) + (1 if kept else 0)
         if used + size > room:
+            left = room - used - (1 if kept else 0)
+            if left >= 40:  # a long line is cut at a word, not dropped
+                kept.append(cut_bytes(line, left))
             break
         kept.append(line)
         used += size

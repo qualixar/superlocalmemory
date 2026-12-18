@@ -176,6 +176,8 @@ def cut_bytes(text: str, cap: int) -> str:
         return ""
     clipped = text.encode("utf-8")[:room].decode("utf-8", errors="ignore")
     head = clipped.rsplit(None, 1)[0] if " " in clipped.strip() else clipped
+    if len(head) < len(clipped) // 2:  # one very long word: cut it, do not drop the line
+        head = clipped
     return head.rstrip() + mark
 
 

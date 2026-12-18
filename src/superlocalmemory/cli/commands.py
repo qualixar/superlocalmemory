@@ -5429,7 +5429,13 @@ def cmd_session_context(args: Namespace) -> None:
             rendered["facts"] = len(kept)
             mems = core_mems + [m for _, m in kept] + soft_mems
             mems = _stamp_taint(mems, db_path)  # WS-5: the renderer keeps untrusted out of core
-            return render_context(mems, mode=mode, cfg=cfg_inj, wrap=True, notes=project_notes)
+            from superlocalmemory.core import relevance as rv
+
+            # 4.2.42 (B6): the hook block is at most 1500 bytes, 3 relevant memories, each cut
+            # at a word boundary to 400 characters.
+            return render_context(mems, mode=mode, cfg=cfg_inj, wrap=True, notes=project_notes,
+                                  cap_bytes=rv.HOOK_CAP_BYTES, max_dynamic=rv.HOOK_MAX_MEMS,
+                                  mem_max_chars=rv.HOOK_MEM_MAX_CHARS)
 
         context = _session_context_delivery(
             config, db_path, pid, getattr(args, "query", "") or "", fact_mems, _render)

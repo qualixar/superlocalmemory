@@ -126,7 +126,7 @@ def _hook(capsys, query="hook session memory number", **kw):
 
 def test_the_session_context_hook_records_its_delivery_and_counts_what_it_rendered(
         shipped, hook_store, monkeypatch, capsys) -> None:
-    ids = [_fact(hook_store, f"hook session memory number {i}") for i in range(5)]
+    ids = [_fact(hook_store, f"hook session memory number {i}") for i in range(3)]  # hook shows at most 3 (B6)
     monkeypatch.setenv("CLAUDE_SESSION_ID", "conv-hook")
     seen_withheld = False
     for _ in range(RUNS):
@@ -150,7 +150,7 @@ def test_the_session_context_hook_records_its_delivery_and_counts_what_it_render
 def test_the_hook_count_drops_by_the_memory_that_was_withheld(
         shipped, hook_store, monkeypatch, capsys) -> None:
     """Until one memory is withheld (10% of deliveries): the count, the text and the receipt agree."""
-    ids = [_fact(hook_store, f"forced withheld memory {i}") for i in range(4)]
+    ids = [_fact(hook_store, f"forced withheld memory {i}") for i in range(3)]  # hook shows at most 3 (B6)
     monkeypatch.setenv("CLAUDE_SESSION_ID", "conv-withheld")
     for _ in range(300):
         data = _hook(capsys, query="forced withheld memory")
