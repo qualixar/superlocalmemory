@@ -633,6 +633,12 @@ def _cmd_consent_dispatch(args: Namespace) -> None:
     run(args)
 
 
+def _cmd_lessons_dispatch(args: Namespace) -> None:
+    from superlocalmemory.cli.lessons_cmd import run
+
+    run(args)
+
+
 def _cmd_cues_dispatch(args: Namespace) -> None:
     """4.2.30 W3-8: cues that bring memories back (cli/cues_cmd.py)."""
     from superlocalmemory.cli.cues_cmd import run
@@ -841,6 +847,7 @@ def dispatch(args: Namespace) -> None:
         "consent": _cmd_consent_dispatch,
         "measurement": _cmd_measurement_dispatch,
         "cues": _cmd_cues_dispatch,
+        "lessons": _cmd_lessons_dispatch,
         "outcome": _cmd_outcome_dispatch,
         "hide": _cmd_hide_dispatch,
         "models": _cmd_models_dispatch,
@@ -3198,6 +3205,7 @@ _COMMAND_GROUPS: list[tuple[str, list[tuple[str, str]]]] = [
         ("outcome", "Report whether recalled memories helped (trains ranking)"),
         ("hide", "Keep memories out of answers and session starts (--undo to show again)"),
         ("cues", "List the cues that bring memories back at the right step (slm cues list)"),
+        ("lessons", "What you taught your agents about their actions (slm lessons --help)"),
     ]),
     ("Privacy & compliance", [
         # gdpr shipped in 4.0.6 but was never listed here, so `slm help` did not

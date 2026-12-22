@@ -114,9 +114,13 @@ def _compute(payload: object, box: dict) -> None:
     home = canonical_data_root()
     state = _flag_state(home)
     db_path = home / "memory.db"
-    if state is None or not db_path.is_file():
+    if not db_path.is_file():
         return
     profile = active_profile()
+    if _second_look(home, db_path, profile, event, payload, box):
+        return
+    if state is None:
+        return
     shown = shown_in_session(db_path, profile, event.session_id) | _marked(home, event.session_id)
     conn = open_read_only(str(db_path))
     try:
@@ -138,6 +142,25 @@ def _compute(payload: object, box: dict) -> None:
     box["out"] = {"hookSpecificOutput": {"hookEventName": event.name, "additionalContext": text}}
     box["pull"] = Pull(home, db_path, profile, event.session_id or None, "cue", "",
                        tuple((h.fact_id, 1.0) for h in hits), CLIENT)
+
+
+def _second_look(home, db_path, profile: str, event, payload: dict, box: dict) -> bool:
+    """4.2.46: whether a lesson returned this call. A lesson never costs the agent its step: when
+    anything goes wrong the call runs, and the cues below still get their turn."""
+    from superlocalmemory.hooks import lesson_hook
+
+    speak = lesson_hook.mode(home)
+    if speak is None or event.post:
+        return False
+    try:
+        out = lesson_hook.before_tool(home, db_path, profile, event, speak=speak,
+                                      app=lesson_hook.app_name(), model=str(payload.get("model") or ""))
+    except Exception as exc:  # noqa: BLE001
+        logger.info("lessons skipped: %s", exc)
+        return False
+    if out:
+        box["out"] = out
+    return bool(out)
 
 
 def _within(seconds: float, fn, *args) -> bool:

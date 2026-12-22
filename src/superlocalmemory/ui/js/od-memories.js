@@ -186,6 +186,7 @@
           '<button class="tab active" data-od-act="tab" data-tab="recall">Recall Lab</button>' +
           '<button class="tab" data-od-act="tab" data-tab="summary">Summaries</button>' +
           '<button class="tab" data-od-act="tab" data-tab="views">Saved views</button>' +
+          '<button class="tab" data-od-act="tab" data-tab="lessons">Lessons</button>' +
           '<button class="tab" data-od-act="tab" data-tab="all">' +
             'All memories <span class="cnt" id="' + id + '-cnt-all">…</span></button>' +
           '<button class="tab" data-od-act="tab" data-tab="timeline">Creation timeline</button>' +
@@ -198,6 +199,9 @@
           '<div class="launch-grid" id="' + id + '-clu-grid">' +
             _loading('Loading clusters…') +
           '</div>' +
+        '</div>' +
+        '<div class="tabpane" id="' + id + '-pane-lessons">' +
+          (window.ODLessons ? window.ODLessons.pane(id) : '') +
         '</div>' +
         '<div class="tabpane" id="' + id + '-pane-views">' +
           (window.ODViews ? window.ODViews.pane(id) : '') +
@@ -393,6 +397,7 @@
       _loadKnowledgeOverview(id);
     }
     if (tab === 'views' && window.ODViews) window.ODViews.onShow(id);
+    if (tab === 'lessons' && window.ODLessons) window.ODLessons.onShow(id);
   }
 
   // ── Kind counts (pre-fetch real totals) ──────────────────────────────────────

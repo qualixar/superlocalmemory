@@ -146,6 +146,7 @@ def test_session_init_bounds_context_and_marks_structured_memory_untrusted() -> 
     engine.config = None
     engine.db.get_pinned.return_value = []
     engine._adaptive_learner.get_feedback_count.return_value = 0
+    engine._auto_invoker = None  # no soft prompt: a bare mock would be returned as the context
     register_active_tools(server, lambda: engine)
 
     response = PoolRecallResponse(
@@ -153,6 +154,7 @@ def test_session_init_bounds_context_and_marks_structured_memory_untrusted() -> 
             PoolRecallItem(
                 fact=PoolFact(fact_id="fact-mcp", content=_ATTACK),
                 score=0.93,
+                evidence={"cosine": 0.9},  # session start keeps only what is about the query
             )
         ]
     )
@@ -181,10 +183,11 @@ def test_session_init_bounds_context_and_marks_structured_memory_untrusted() -> 
     assert structured["untrusted"] is True
     assert structured["source_type"] == "recall"
     assert structured["fact_id"] == "fact-mcp"
-    assert _SECRET not in structured["content"]
-    assert "[redacted]" in structured["content"] and "[REDACTED:" not in structured["content"]
-    assert UNTRUSTED_CONTEXT_BEGIN not in structured["content"]
-    assert UNTRUSTED_CONTEXT_END not in structured["content"]
+    # Since 4.2.42 a memory already in the context is not repeated in its row.
+    assert "content" not in structured
+    row = repr(structured)
+    assert _SECRET not in row
+    assert UNTRUSTED_CONTEXT_BEGIN not in row and UNTRUSTED_CONTEXT_END not in row
 
 
 def test_user_prompt_cache_hit_uses_the_canonical_boundary(monkeypatch) -> None:

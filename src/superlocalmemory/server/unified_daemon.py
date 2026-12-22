@@ -5026,6 +5026,10 @@ def _register_dashboard_routes(application: FastAPI) -> None:
     from superlocalmemory.server.routes import memory_kinds as _memory_kinds_routes
     _memory_kinds_routes.register(application)
 
+    # Lessons (4.2.46): what a person taught an agent about one action.
+    from superlocalmemory.server.routes import lessons as _lessons_routes
+    _lessons_routes.register(application)
+
     # Images and documents: the feature switch (GET/POST /api/v3/features).
     from superlocalmemory.server.routes import features as _features_routes
     _features_routes.register(application)

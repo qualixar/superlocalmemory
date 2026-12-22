@@ -90,7 +90,7 @@ files.set('hooks.json', JSON.stringify({
       { type: 'command', command: 'python3 ./scripts/antigravity_hook_adapter.py pre-invocation', timeout: 15 },
     ],
     PreToolUse: [{
-      matcher: 'search_web|web_search|web_fetch|read_file|edit_file|write_file|run_command|view_file|write_to_file|replace_file_content|multi_replace_file_content',
+      matcher: 'search_web|web_search|web_fetch|read_file|edit_file|write_file|run_command|view_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent|send_message|call_mcp_tool',
       hooks: [{ type: 'command', command: 'python3 ./scripts/antigravity_hook_adapter.py pre-tool', timeout: 5 }],
     }],
     PostToolUse: [{
@@ -135,7 +135,8 @@ TOOL_NAME_MAP = {
 }
 
 WEB_TOOLS = frozenset({"WebSearch", "WebFetch"})
-CUE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch"})
+CUE_TOOLS = frozenset({"Read", "Edit", "Write", "MultiEdit", "Bash", "WebSearch", "WebFetch", "Task",
+                       "send_message", "call_mcp_tool"})
 
 
 def payload():
@@ -209,6 +210,15 @@ def extract_context(raw_output):
         except Exception:
             pass
     return text
+
+
+def second_look(raw_output):
+    """The reason when a lesson returned this call, else an empty string."""
+    try:
+        hso = json.loads(raw_output or "{}").get("hookSpecificOutput") or {}
+        return str(hso.get("permissionDecisionReason") or "") if hso.get("permissionDecision") == "deny" else ""
+    except (ValueError, AttributeError):
+        return ""
 
 
 def extract_user_prompt(data):
@@ -492,7 +502,13 @@ def main():
             if web_ctx:
                 parts.append(web_ctx)
         if mapped_name in CUE_TOOLS:
-            cue_ctx = extract_context(slm("cue", hook_payload, timeout=2.0, deadline=deadline))
+            hook_payload["hook_event_name"] = "PreToolUse"
+            raw_cue = slm("cue", hook_payload, timeout=2.0, deadline=deadline)
+            again = second_look(raw_cue)
+            if again:  # 4.2.46: a lesson returns this call once; the same call then passes
+                print(json.dumps({"decision": "deny", "reason": again}))
+                return
+            cue_ctx = extract_context(raw_cue)
             if cue_ctx:
                 parts.append(cue_ctx)
         # PreToolUse cannot show text to the agent, so park it for the next PreInvocation.

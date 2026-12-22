@@ -90,7 +90,8 @@ from pathlib import Path
 #: M084 (decision log: who decided what, through which channel, and the undo, D-49) is additive, floor 51.
 #: M085 (import runs: one row per file brought in, and the memories it saved, WS-9) is additive, floor 51.
 #: M086 (fact_vectors: side table and triggers for the cold vector columns, WP-8) is additive, floor 51.
-SUPPORTED_SCHEMA_VERSION: int = 86
+#: M089 (lessons and what followed each one, 4.2.46) is additive, floor 51.
+SUPPORTED_SCHEMA_VERSION: int = 89
 
 
 class SchemaVersionError(RuntimeError):

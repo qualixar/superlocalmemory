@@ -301,7 +301,7 @@ slm team status            Company-mode login requirement
 slm restart                Nuclear restart (kill orphans, start fresh)
 ```
 
-### New in 4.2.30
+### After an upgrade: apps and newer commands
 
 After you upgrade, `slm upgrade-hosts` shows what each connected app needs, and
 `slm upgrade-hosts --apply --host <name>` refreshes SLM's own hook entries in Claude Code's
@@ -322,4 +322,5 @@ slm why FACT_ID --json           # where a memory came from and when agents were
 slm signing status               # is signing available; `resign` signs again what a lost key signed
 slm measurement status --json    # what SLM measures about whether memory helps; `on` and `off` only when the user asks
 slm cues list --json             # the cues that bring memories back, with the memory each belongs to
+slm lessons                      # corrections tied to an action: what each did, which wait for a yes; `add`, `accept`, `pause`, `delete`
 ```

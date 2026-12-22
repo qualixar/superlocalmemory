@@ -1,11 +1,12 @@
 ---
 name: slm-remember
-description: Capture durable facts, decisions, constraints, and gotchas into SuperLocalMemory. Use when the user says "remember that", "save this decision", "note this constraint", or when a session produces a conclusion worth persisting across sessions. Always recall first to avoid duplicates.
+description: Capture durable facts, decisions, constraints, and gotchas into SuperLocalMemory. Use when the user says "remember that", "save this decision", "note this constraint", when the user corrects something you do and means it from now on (saved as a lesson that reminds every agent before it is repeated), or when a session produces a conclusion worth persisting across sessions. Always recall first to avoid duplicates.
 when_to_use: |
   - "Remember that we use JWT with 1h expiry"
   - "Save this architectural decision"
   - "Store the constraint that X must not Y"
   - "Note this as a gotcha / blocker / convention"
+  - "Stop doing that", "never run X without asking me": a lasting correction becomes a lesson
   - After making a non-obvious decision during a coding session
   - After resolving a bug whose root cause should be persisted
 ---
@@ -495,6 +496,29 @@ Some hosts block local MCP servers by policy, and many agents, bots and agent fr
 The slm-cli skill has the full command reference.
 <!-- slm:no-mcp-cli:end -->
 
+
 ---
 
-*SuperLocalMemory v4.2.45 · Qualixar · AGPL-3.0-or-later*
+## A lasting correction is a lesson, not a memory
+
+When the person corrects something you *do* (a command, an edit, starting an agent, sending something) and means it
+beyond this task, save a lesson. SLM then reminds every agent once, right before it is repeated:
+
+```
+remember(content="", kind="rule", lesson={
+  "action": "run_command",
+  "when": [{"op": "has", "field": "command", "words": ["git push"]}],
+  "unless": ["push it", "go ahead and push"],
+  "advice": "Show the diff and wait for a yes before pushing.",
+  "because": "never push without showing me the diff"})
+```
+
+- `because` is their exact words. If they are not found in their recent messages, the lesson waits for their approval.
+- `when` is as narrow as the correction. `unless` holds words that would mean they asked for it.
+- Not for one task only, not for taste (tone, colour, wording), and never from your own conclusion.
+- When a call comes back with "one second look", read it. Change the call if it applies. If the person asked for it as
+  it is, make the same call again.
+
+---
+
+*SuperLocalMemory v4.2.46 · Qualixar · AGPL-3.0-or-later*

@@ -131,8 +131,20 @@ class SessionFinalizeIn(_Event):
     observed_ms: Annotated[int, Field(ge=0)]
 
 
+class LessonEventIn(_Event):
+    """4.2.46: a lesson spoke, or what the agent did about it (ids and names only)."""
+    kind: Literal["lesson_event"]
+    session_id: _Text
+    lesson_id: Annotated[str, Field(pattern=r"^[0-9a-f]{20}$")]
+    outcome: Literal["spoke", "changed", "went_ahead"]
+    app: Annotated[str, Field(max_length=60)] = ""
+    model: Annotated[str, Field(max_length=80)] = ""
+    observed_ms: Annotated[int, Field(ge=0)]
+
+
 HookEvent = Annotated[
-    Union[ToolEventIn, FactSignalIn, OutcomeSignalIn, OverlapSignalIn, SessionFinalizeIn],
+    Union[ToolEventIn, FactSignalIn, OutcomeSignalIn, OverlapSignalIn, SessionFinalizeIn,
+          LessonEventIn],
     Field(discriminator="kind"),
 ]
 
@@ -169,6 +181,17 @@ def _insert_tool_events(conn: sqlite3.Connection, batch: list[ToolEventIn]) -> N
           json.dumps({"event_id": e.event_id}, separators=(",", ":")), e.created_at)
          for e in batch],
     )
+
+
+def _record_lessons(conn: sqlite3.Connection, batch: list[LessonEventIn]) -> None:
+    from superlocalmemory.core import lesson_store
+
+    for e in batch:
+        try:
+            lesson_store.record(conn, e.profile_id, e.lesson_id, e.session_id, e.outcome,
+                                app=e.app, model=e.model)
+        except sqlite3.OperationalError:  # a store before M089: nothing to count
+            return
 
 
 def _set_cursor(conn: sqlite3.Connection, key: str, value: int) -> None:
@@ -390,13 +413,14 @@ class HookEventWriter:
                 continue
             batch_ids.add(event.event_id)
             fresh.append(event)
-        rewards = [e for e in fresh if not isinstance(e, ToolEventIn)]
+        rewards = [e for e in fresh if not isinstance(e, (ToolEventIn, LessonEventIn))]
         if rewards:
             with get_write_lock(self._db):
                 for event in rewards:
                     _apply_reward(self._db, event)
         with memory_write(self._db) as conn:
             _insert_tool_events(conn, [e for e in fresh if isinstance(e, ToolEventIn)])
+            _record_lessons(conn, [e for e in fresh if isinstance(e, LessonEventIn)])
             _join_usage(conn, rewards)
             _set_cursor(conn, key, cursor)
         self._seen.add_all(e.event_id for e in fresh)

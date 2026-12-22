@@ -1428,6 +1428,8 @@ def build_parser(_ver: str | None = None) -> argparse.ArgumentParser:
     register_measurement_parsers(sub)  # 4.2.30 D-28: what SLM measures and the off switch
     from superlocalmemory.cli.cues_cmd import register_cue_parsers
     register_cue_parsers(sub)  # 4.2.30 W3-8: cues that bring memories back
+    from superlocalmemory.cli.lessons_cmd import register_lesson_parsers
+    register_lesson_parsers(sub)  # 4.2.46: what a person taught their agents
     from superlocalmemory.cli.outcome_cmd import register_outcome_parser
     register_outcome_parser(sub)  # 4.1.25: report whether recalled memories helped
     from superlocalmemory.cli.hide_cmd import register_hide_parser

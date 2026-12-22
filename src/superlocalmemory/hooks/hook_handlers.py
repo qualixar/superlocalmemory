@@ -159,6 +159,43 @@ def _recall_switched_off(trigger: str) -> bool:
         return False
 
 
+def _after_lessons(main) -> int:
+    """4.2.46: let lessons read the person's message, then run ``main``, with their one line for the
+    agent added to its answer. An app that runs both prompt hooks gets that line once."""
+    import contextlib
+    import io
+
+    try:
+        raw = sys.stdin.read()
+        sys.stdin = io.StringIO(raw)
+        from superlocalmemory.hooks.lesson_hook import prompt_note
+
+        note = prompt_note(raw)
+    except Exception:  # noqa: BLE001 - lessons never cost a person's message anything
+        note = ""
+    if not note:
+        return main()
+    said = io.StringIO()
+    with contextlib.redirect_stdout(said):
+        code = main()
+    sys.stdout.write(_joined(said.getvalue(), note))
+    return code
+
+
+def _joined(answer: str, note: str) -> str:
+    """``note`` added to a hook's answer, whether that is plain text or the JSON form."""
+    text = answer.strip()
+    if text and not text.startswith("{"):
+        return f"{text}\n{note}"
+    try:
+        out = json.loads(text) if text else {}
+    except ValueError:
+        return answer
+    extra = out.setdefault("hookSpecificOutput", {"hookEventName": "UserPromptSubmit"})
+    extra["additionalContext"] = "\n\n".join(x for x in (extra.get("additionalContext"), note) if x)
+    return json.dumps(out)
+
+
 def handle_hook(action: str) -> None:
     """Dispatch to the appropriate hook handler. Called from main() fast path."""
     # Grok CLI sends camelCase keys; every handler below reads snake_case.
@@ -190,12 +227,12 @@ def handle_hook(action: str) -> None:
         sys.exit(_main())
     if action == "auto_recall":
         from superlocalmemory.hooks.auto_recall_hook import main as _main
-        sys.exit(_main())
+        sys.exit(_after_lessons(_main))
     # v3.4.43 — event-based mid-session recall signals.
     # Replace the time-based 15/30-min nag in _hook_checkpoint with these.
     if action == "topic_shift":
         from superlocalmemory.hooks.topic_shift_hook import main as _main
-        sys.exit(_main())
+        sys.exit(_after_lessons(_main))
     if action == "before_web":
         from superlocalmemory.hooks.before_web_hook import main as _main
         sys.exit(_main())

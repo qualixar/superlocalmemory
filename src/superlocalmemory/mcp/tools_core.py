@@ -215,6 +215,7 @@ def register_core_tools(server, get_engine: Callable) -> None:
         slot_value: str = "",
         source_file: str = "",
         cues: list[str] | None = None,
+        lesson: dict | None = None,
     ) -> dict:
         """Store content to memory with intelligent indexing.
 
@@ -285,6 +286,21 @@ def register_core_tools(server, get_engine: Callable) -> None:
         (from that day on). Use them for a plan or a warning that matters only
         at one step; a bad cue is refused before anything is saved. Shown once
         per session, only when the ``delivery.cues`` setting is on.
+
+        ``lesson`` saves a lasting correction instead of a memory: something the
+        person told you to do differently whenever you take one kind of action.
+        SLM then gives you (and their other agents) one second look before it is
+        repeated. ``{"action": "start_agent" | "run_command" | "edit_file" |
+        "read_file" | "web" | "send_message" | "tool:<name>", "when":
+        [conditions, all must hold], "unless": ["words"], "advice": "what to do
+        instead", "because": "their exact words", "project": "/folder"}``. A
+        condition is ``{"op": "missing", "field": "model"}``, ``{"op": "has" |
+        "lacks", "field": "command", "words": [any of these]}``, ``{"op":
+        "path", "words": ["dist/**"]}`` or ``{"op": "count", "n": 3, "minutes":
+        30}``; fields are model, type, command, path, text, to and url.
+        ``unless`` holds words that mean they asked for it after all. Quote
+        ``because`` exactly: a lesson whose quote is not in their recent
+        messages waits for their approval. Not for one task, and not for taste.
         """
         # v3.6.10: resolve "mcp_client" sentinel → URL path (HTTP) or env var (stdio)
         if agent_id == "mcp_client":
@@ -336,6 +352,10 @@ def register_core_tools(server, get_engine: Callable) -> None:
         if source_file and not source_file.startswith(("/", "~")) and ":\\" not in source_file[:3]:
             return {"success": False, "code": "INVALID_SOURCE_FILE", "retryable": False,
                     "error": "source_file must be an absolute path to a file"}
+        if lesson is not None:  # 4.2.46: a correction tied to an action, kept apart from memories
+            from superlocalmemory.mcp.lesson_client import save_lesson
+
+            return await save_lesson(lesson, profile_id)
         # W3-8: a malformed cue is refused here, before anything is sent.
         from superlocalmemory.core.cue_triggers import CueError, parse_cues
 

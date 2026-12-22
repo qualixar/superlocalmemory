@@ -62,7 +62,7 @@ MOVE    action_outcomes, association_edges, atomic_facts, bm25_tokens,
         projection_tombstones, provenance, reembed_next_map, reembed_prev_map,
         scene_fact_members, temporal_events, tool_events, trust_approvals, vector_row_map,
         contradictions, kg_nodes, memory_edges, memory_observations, semantic_facts
-MERGE   consolidated_summaries, entity_profiles, fact_entity_associations,
+MERGE   lesson_events, lessons, consolidated_summaries, entity_profiles, fact_entity_associations,
         graph_edges, ingestion_log, trust_scores
 REKEY   correction_cases, ingestion_operations
 VEC     fact_embeddings, reembed_next_vec, reembed_prev_vec, reembed_trash_vec
@@ -153,6 +153,8 @@ DECISIONS: dict[str, tuple[str, str]] = {
     "import_run_items": (MOVE, "which memories each run saved, so a rolled-back run still "
                          "removes exactly its own"),
     "memory_cues": (MOVE, "cues of the moved facts (path, tool, error, repo, date)"),
+    "lessons": (MERGE, "what the person taught their agents (M089); the target's own copy of a lesson wins"),
+    "lesson_events": (MERGE, "what followed each lesson, once per conversation"),
     "memory_slots": (DELETE, "derived by the slot pass, rebuilt for the target profile"),
     "slot_revisions": (DELETE, "derived by the slot pass, rebuilt for the target profile"),
     "slot_key_alias": (DELETE, "aliases of the source profile's slots, which are deleted"),

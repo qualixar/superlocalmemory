@@ -108,6 +108,9 @@ FLAGS: Mapping[str, Flag] = {f.flag_id: f for f in (
          "memories are still injected on the other prompts, because labels need deliveries)"),
     Flag("delivery.cues", "WS-4", FlagState.ON,
          "Fire prospective memories on cues (file path, tool, error, repository, date)"),
+    Flag("delivery.lessons", "WS-4", FlagState.ON,
+         "Give an agent one second look before it repeats something a person corrected "
+         "(shadow: learn and match, never speak)"),
     Flag("delivery.harm_gate", "WS-4", FlagState.ON,
          "Withhold memories whose expected value is negative"),
     Flag("trust.taint", "WS-5", FlagState.ON,

@@ -19,6 +19,7 @@ Call `session_init(project_path, query, max_results, max_age_days)` **once** at 
 - **Tags + project + importance** — always supply meaningful tags and the project name. Use importance 7–10 for blockers, security findings, and architecture decisions; 5 for general facts.
 - **Say the kind when you know it** — `kind` is one of `rule`, `decision`, `status`, `procedure`, `prospective`, `opinion`, `correction`, `episodic`, `semantic`. A declared rule or decision is confirmed and loaded at the start of later sessions; leave `kind` empty when unsure (a suggestion changes nothing until confirmed). See slm-remember.
 - **Name the slot when a value can change** — for a value a later save may change (a port, a version, a cadence, a preference), pass `slot="subject/relation"` and `slot_value="the value"`: the same value later changes nothing, a different one opens a dispute instead of silently replacing the old memory. See slm-remember.
+- **A lasting correction is a lesson** — when the user corrects something you do (a command, an edit, starting an agent, sending something) and means it beyond this task, save it with `remember(kind="rule", lesson={...})`, quoting their words in `because`; it waits for their yes unless the quote is found in their recent messages. When a call comes back with "one second look", read it: change the call if it applies, or make the same call again if the user asked for it. `slm lessons` lists them; pausing, deleting or switching lessons off is the user's choice. See slm-remember.
 - **Say which file it came from** — when the fact was read from a local file, pass `source_file=<absolute path>`. Recall then marks the memory when that file changes or goes.
 - **Never dump a whole file** — extract only the durable decision or constraint; store the path reference if needed.
 - **Scope is opt-in** — memories are `personal` (private to this profile) by default. Only pass `scope="shared"/"global"` (or recall's `include_global`/`include_shared`) when the user EXPLICITLY asks to share across local profiles. Never opt in on your own; the default is identical to single-profile SLM.
@@ -221,4 +222,4 @@ Some hosts block local MCP servers by policy, and many agents, bots and agent fr
 The slm-cli skill has the full command reference.
 <!-- slm:no-mcp-cli:end -->
 
-SuperLocalMemory v4.2.45 · Qualixar · AGPL-3.0-or-later
+SuperLocalMemory v4.2.46 · Qualixar · AGPL-3.0-or-later

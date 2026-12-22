@@ -265,6 +265,9 @@ from superlocalmemory.storage.migrations import (
 from superlocalmemory.storage.migrations import (
     M086_fact_vectors as _M086,
 )
+from superlocalmemory.storage.migrations import (
+    M089_lessons as _M089,
+)
 
 # Order matters: M003 creates the log table. The runner handles M003's own
 # bootstrap (it can't record itself before it exists).
@@ -573,4 +576,8 @@ DEFERRED_MIGRATIONS: list[Migration] = [
     # trigger and the mirror triggers. Additive; it moves no data (M087 does, in the background).
     Migration(name=_M086.NAME, db_target="memory", ddl=_M086.DDL,
               dependencies=(_M085.NAME,)),
+    # M089 keeps lessons: what a person taught an agent about one action (4.2.46). M087 and M088 are
+    # commands, not startup migrations. Additive.
+    Migration(name=_M089.NAME, db_target="memory", ddl=_M089.DDL,
+              dependencies=(_M086.NAME,)),
 ]

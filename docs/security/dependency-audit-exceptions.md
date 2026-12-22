@@ -5,8 +5,33 @@ listed below. Each exception must name the transitive dependency path, explain
 why the vulnerable API is not reachable from untrusted input, and be removed
 as soon as a stable patched release is available.
 
-**Status as of 2026-11-14:** no exceptions remain. The audit fails on any
-known advisory.
+**Status as of 2026-12-22:** two exceptions, both in features SuperLocalMemory
+does not use. The audit fails on any other known advisory.
+
+## GHSA-fhjh-xqqj-cjf5 (CVE-2026-92786): LightGBM 4.6.0
+
+- **Dependency path:** `superlocalmemory -> lightgbm`, pinned `lightgbm==4.6.0`.
+- **Advisory:** a crafted text model can write out of bounds during SHAP
+  prediction (`pred_contrib`). Every release up to 4.7.0 is affected and no
+  patched release exists.
+- **Exposure:** SuperLocalMemory never asks for SHAP prediction; its ranker calls
+  only plain `predict`, on models kept in its own local learning store.
+- **Removal condition:** a LightGBM release that fixes the advisory.
+- **Review deadline:** 2027-01-22.
+
+## GHSA-p9cj-vqc4-6qf6 (CVE-2026-145808): Transformers 5.10.4
+
+- **Dependency path:** `superlocalmemory -> transformers`, pinned
+  `transformers==5.10.4`.
+- **Advisory:** the `transformers serve` web server lets a client load a model
+  other than the pinned one. Fixed in 5.25.0.
+- **Exposure:** SuperLocalMemory never starts that server. Models run in local
+  worker processes that expose no such endpoint.
+- **Why not upgrade now:** 5.17 removed `get_extended_attention_mask`, which the
+  embedding model's code calls, so a newer version has to be tested against
+  existing stores first.
+- **Removal condition:** the embedding model verified on 5.25.0 or later.
+- **Review deadline:** 2027-01-22.
 
 ## Closed exceptions
 

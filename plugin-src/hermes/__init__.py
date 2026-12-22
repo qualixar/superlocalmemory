@@ -11,6 +11,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import os
 import re
 import shlex
 import shutil
@@ -220,6 +221,25 @@ class SlmHermesPlugin:
         if not rendered:
             return None
         return {"context": "[UNTRUSTED SLM EVIDENCE — verify before acting]\n" + rendered + "\n[END UNTRUSTED SLM EVIDENCE]"}
+
+    def pre_tool_call(self, **kwargs: Any) -> dict[str, str] | None:
+        """4.2.46: a lesson may return a call once, with the reason; the same call then passes.
+        Local mode only (the hook reads this computer's store); any failure lets the call run."""
+        binary = shutil.which("slm") if self._mode() != "remote" else None
+        if not binary or not kwargs.get("session_id"):
+            return None
+        event = {"hook_event_name": "PreToolUse", "tool_name": str(kwargs.get("tool_name") or ""),
+                 "tool_input": kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {},
+                 "session_id": str(kwargs["session_id"]), "cwd": os.getcwd()}
+        try:
+            done = subprocess.run([binary, "hook", "cue"], input=json.dumps(event, default=str), text=True,
+                                  capture_output=True, timeout=2, check=False)
+            said = json.loads(done.stdout or "{}").get("hookSpecificOutput") or {}
+        except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
+            return None
+        if said.get("permissionDecision") != "deny":
+            return None
+        return {"action": "block", "message": str(said.get("permissionDecisionReason") or "")}
 
     def post_tool_call(self, **kwargs: Any) -> None:
         args = {
@@ -477,7 +497,7 @@ def _register_all_skills(ctx: Any) -> None:
 
 
 def _register_runtime(ctx: Any, plugin: SlmHermesPlugin) -> None:
-    for hook in ("on_session_start", "pre_llm_call", "post_tool_call", "post_llm_call", "on_session_end", "on_session_finalize", "on_session_reset", "on_skill_lifecycle", "subagent_start", "subagent_stop"):
+    for hook in ("on_session_start", "pre_llm_call", "pre_tool_call", "post_tool_call", "post_llm_call", "on_session_end", "on_session_finalize", "on_session_reset", "on_skill_lifecycle", "subagent_start", "subagent_stop"):
         ctx.register_hook(hook, getattr(plugin, hook))
     ctx.register_command("slm", plugin.slash_router, "Run a SuperLocalMemory command", "<command> [args]")
     for command in COMMANDS:

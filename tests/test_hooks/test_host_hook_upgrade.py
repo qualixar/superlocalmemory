@@ -100,7 +100,8 @@ def test_settings_definitions_equal_the_plugin_hooks_json() -> None:
 
 def test_the_4230_hooks_are_in_the_settings_definitions() -> None:
     rows = _flatten(claude._hook_definitions())
-    assert ("PreToolUse", "Write|Edit|MultiEdit|Bash", "cue", 5) in rows
+    tools = "Write|Edit|MultiEdit|Bash|Agent|Task|spawn_agent|apply_patch|SendMessage|mcp__.*"
+    assert ("PreToolUse", tools, "cue", 5) in rows
     assert ("PostToolUse", "Write|Edit|MultiEdit|NotebookEdit|Bash", "cue", 5) in rows
     assert ("UserPromptSubmit", None, "auto_recall", 7) in rows
 

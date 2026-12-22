@@ -70,7 +70,7 @@ def test_all_cli_commands_have_router_and_generated_slash_aliases() -> None:
     # Memory health (enrich), `slm tools`, `slm repair-speaker`, `slm hide` and `slm cues`;
     # 4.2.30 (WS-5/6/9): `slm trust`, `slm why`, `slm signing`, `slm proposals`, `slm wiki`, `slm import`;
     # `slm tool` (every MCP tool from the shell); 4.2.42: `slm stale`, `slm run-log-relabel`.
-    assert len(commands) == 92
+    assert len(commands) == 93
     assert len(set(commands)) == len(commands)
     runtime = _runtime()
     assert 'ctx.register_command("slm", plugin.slash_router' in runtime
@@ -227,10 +227,38 @@ def test_register_uses_real_hermes_hook_and_tool_shapes() -> None:
 
     context = Context()
     module.register(context)
-    assert "pre_tool_call" not in context.hooks
+    assert "pre_tool_call" in context.hooks  # 4.2.46: lessons
     assert "slm_agent_result" in context.tools
     assert context.tools["slm_agent_result"][1]["required"] == ["handle"]
     assert "slm-agent-result" in context.commands
+
+
+def test_a_lesson_returns_a_call_once_and_any_failure_lets_it_run(tmp_path, monkeypatch) -> None:
+    spec = importlib.util.spec_from_file_location("slm_hermes_lessons", PLUGIN / "__init__.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    plugin = module.SlmHermesPlugin(type("Ctx", (), {})())
+    monkeypatch.setattr(plugin, "_mode", lambda: "local")
+    binary = tmp_path / "slm"
+    monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
+
+    binary.write_text(f"#!/bin/sh\ncat > '{tmp_path}/seen'\ncat '{tmp_path}/say'\nexit \"$(cat '{tmp_path}/code')\"\n")
+    binary.chmod(0o755)
+
+    def answer(text: str, code: int = 0):
+        (tmp_path / "say").write_text(text)
+        (tmp_path / "code").write_text(str(code))
+        # macOS scans a new script on its first run, which can outlast the hook's 2 s limit.
+        subprocess.run([binary], input="", text=True, capture_output=True, timeout=60, check=False)
+        return plugin.pre_tool_call(tool_name="terminal", args={"command": "rm -rf x"}, session_id="s")
+
+    deny = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "Use the trash."}}
+    assert answer(json.dumps(deny)) == {"action": "block", "message": "Use the trash."}
+    seen = json.loads((tmp_path / "seen").read_text())
+    assert (seen["hook_event_name"], seen["tool_name"], seen["session_id"]) == ("PreToolUse", "terminal", "s")
+    assert answer("{}") is None and answer("broken", 3) is None
+    monkeypatch.setattr(plugin, "_mode", lambda: "remote")
+    assert answer(json.dumps(deny)) is None
 
 
 def test_advisor_children_inherit_parent_dynamic_mcp_toolsets() -> None:

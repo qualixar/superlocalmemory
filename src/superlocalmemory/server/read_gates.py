@@ -44,7 +44,7 @@ _SENSITIVE_READ_PREFIXES = (
     # and sessions; saved views hold a person's queries and run recall. Prefix,
     # so /api/summary/projects and /api/summary/sessions are covered too —
     # the project list was an exact-path miss before.
-    "/api/summary", "/api/v3/views",
+    "/api/summary", "/api/v3/views", "/api/v3/lessons",
     # 4.1.25 audit: these answered a session-less caller in company mode.
     # Learning and trust counters, agent trust scores, the feature switches,
     # compliance and audit records, workspace names, lifecycle and tier

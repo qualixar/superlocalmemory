@@ -254,7 +254,7 @@ def test_a_reminder_from_a_tool_that_needs_none_writes_nothing(tmp_path):
     stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
     env = _env(tmp_path)
 
-    r = _pre_tool(env, "conv-none", tool="invoke_subagent")
+    r = _pre_tool(env, "conv-none", tool="search_files")
 
     assert json.loads(r.stdout) == {"decision": "allow"}
     assert _cue_files(tmp_path) == []
