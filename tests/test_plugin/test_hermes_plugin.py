@@ -242,9 +242,14 @@ def test_a_lesson_returns_a_call_once_and_any_failure_lets_it_run(tmp_path, monk
     binary = tmp_path / "slm"
     monkeypatch.setenv("PATH", f"{tmp_path}:/bin:/usr/bin")
 
+    binary.write_text(f"#!/bin/sh\ncat > '{tmp_path}/seen'\ncat '{tmp_path}/say'\nexit \"$(cat '{tmp_path}/code')\"\n")
+    binary.chmod(0o755)
+
     def answer(text: str, code: int = 0):
-        binary.write_text(f"#!/bin/sh\ncat > '{tmp_path}/seen'\nprintf '%s' '{text}'\nexit {code}\n")
-        binary.chmod(0o755)
+        (tmp_path / "say").write_text(text)
+        (tmp_path / "code").write_text(str(code))
+        # macOS scans a new script on its first run, which can outlast the hook's 2 s limit.
+        subprocess.run([binary], input="", text=True, capture_output=True, timeout=60, check=False)
         return plugin.pre_tool_call(tool_name="terminal", args={"command": "rm -rf x"}, session_id="s")
 
     deny = {"hookSpecificOutput": {"permissionDecision": "deny", "permissionDecisionReason": "Use the trash."}}

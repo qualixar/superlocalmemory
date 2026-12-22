@@ -96,6 +96,7 @@ result for retrieval.
 | `slot_value` | string | No | That value in a few words (`monthly`). The same value later is a restatement; a different one opens a dispute |
 | `source_file` | string | No | Absolute path of the local file this memory was learned from. Recall marks the memory when that file changes or goes |
 | `cues` | list of strings | No | When to bring this memory back, each as `kind:pattern`. See below |
+| `lesson` | object | No | Ties a correction to an action, with `kind="rule"`: `action`, `when`, `unless`, `advice`, `because`. See [lessons](lessons.md) |
 
 The result is a receipt with `fact_ids`, `count`, `operation_id`,
 `materialization_state` and `pending`. A normal call returns once the memory is

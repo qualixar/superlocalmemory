@@ -444,6 +444,20 @@ slm cues list
 slm cues list --json
 ```
 
+### `slm lessons [list|add|accept|pause|delete|rules|on|suggest|off]`
+
+A lesson ties a person's correction to the action it is about, and gives an agent
+one second look before it repeats it. `list` (the default) shows each lesson, what
+it did and which wait for your yes; `rules` lists saved rules that could become
+lessons. `on`, `suggest` (learn, never speak) and `off` set the mode. Full guide:
+[lessons](lessons.md).
+
+```bash
+slm lessons
+slm lessons add "Edit src and run the build" --action edit_file --path "dist/**" --because "never edit dist by hand"
+slm lessons accept ID
+```
+
 ### `slm health`
 
 Diagnostics for the mathematical layers (similarity, consistency and lifecycle

@@ -1,6 +1,6 @@
 ---
 name: slm-remember
-description: Capture durable facts, decisions, constraints, and gotchas into SuperLocalMemory. Use when the user says "remember that", "save this decision", "note this constraint", or when a session produces a conclusion worth persisting across sessions. Always recall first to avoid duplicates.
+description: Capture durable facts, decisions, constraints, and gotchas into SuperLocalMemory. Use when the user says "remember that", "save this decision", "note this constraint", when the user corrects something you do and means it from now on (saved as a lesson that reminds every agent before it is repeated), or when a session produces a conclusion worth persisting across sessions. Always recall first to avoid duplicates.
 version: "4.2.46"
 agent: agent
 tools:
@@ -501,9 +501,8 @@ Some hosts block local MCP servers by policy, and many agents, bots and agent fr
 The slm-cli skill has the full command reference.
 <!-- slm:no-mcp-cli:end -->
 
----
 
-*SuperLocalMemory v4.2.46 · Qualixar · AGPL-3.0-or-later*
+---
 
 ## A lasting correction is a lesson, not a memory
 
@@ -524,3 +523,7 @@ remember(content="", kind="rule", lesson={
 - Not for one task only, not for taste (tone, colour, wording), and never from your own conclusion.
 - When a call comes back with "one second look", read it. Change the call if it applies. If the person asked for it as
   it is, make the same call again.
+
+---
+
+*SuperLocalMemory v4.2.46 · Qualixar · AGPL-3.0-or-later*

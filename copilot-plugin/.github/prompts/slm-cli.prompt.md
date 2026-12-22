@@ -44,6 +44,7 @@ images to files.
 | Before a web search | `slm recall "<what you are about to look up>" --json` (the answer may already be stored) |
 | Before editing a file (cue check) | `printf '%s' '{"hook_event_name":"PreToolUse","tool_name":"Edit","tool_input":{"file_path":"/abs/path/file.py"},"cwd":"'"$PWD"'"}' \| slm hook cue` |
 | After a decision or rule | `slm remember "<the decision>" --kind decision --cue path:src/module/**` (`--kind rule`, `status`, `procedure`, `correction`) |
+| After a lasting correction | `slm lessons add "<what to do instead>" --action run_command --has command="git push" --because "<the user's words>"`, then `slm lessons` to see it |
 | A picture | `slm tool remember_media --path /abs/screenshot.png --content "<why it matters>"` |
 | A PDF | `slm tool remember_document --path /abs/spec.pdf`, then `slm tool media_status --job-id <job_id>` |
 | See a saved picture | `slm tool get_media --media-id <id> --image-dir /tmp/slm-images` |
