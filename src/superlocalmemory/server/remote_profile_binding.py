@@ -174,6 +174,9 @@ NEUTRAL_ARGUMENTS: frozenset[str] = frozenset({
     # cues (4.2.30, W3-8): ``remember(cues=[...])`` binds reminders to the saved fact,
     # inside the profile the call is routed to; selects no profile.
     "cues",
+    # lesson (4.2.46): saved in the profile the call is routed to; selects no profile (one named
+    # inside the lesson is not read), and a remote caller can only propose one.
+    "lesson",
     # speaker (4.2.7, #265): who "I" is in the saved text; selects no profile.
     "speaker", "tags", "tags_match",
     "target",

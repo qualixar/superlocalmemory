@@ -17,7 +17,7 @@ Correct an agent once, and your agents get a second look before they do it again
 
 ### Changed
 - The before-tool hook also runs for starting an agent, sending a message and MCP tools (about 0.1 s each). Before, saved cues could not fire there.
-- Schema 89: two new tables (M089). Memories, recall and ranking are untouched, and an older build still opens the store.
+- **Upgrading changes the store.** Schema 89 adds two tables (M089) on first start; memories, recall and ranking are untouched. As with every schema change, an older build refuses the upgraded store: to go back, use the restore point.
 
 ### Known limits
 - Lessons cover actions. Corrections about taste have no tool call to catch.

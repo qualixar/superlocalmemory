@@ -104,6 +104,7 @@ def test_the_command_line_teaches_lists_and_switches_off(client, monkeypatch, ca
                "--because", "never delete my files", "--count", "2/10")
     assert "command has rm -r or rm -rf and 2 within 10 minutes" in said
     lid = said.split()[1].rstrip(":")
+    assert json.loads(slm("list", "--json"))["data"]["count"] == 1 == json.loads(slm("--json"))["data"]["count"]
     assert "you said" in slm("list") and "paused" in slm("pause", lid) and "Deleted" in slm("delete", lid)
     slm("suggest")
     assert lesson_hook.mode(tmp_path) is False

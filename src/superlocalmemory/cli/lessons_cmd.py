@@ -16,7 +16,7 @@ from __future__ import annotations
 import os
 import re
 import sys
-from argparse import Namespace
+from argparse import SUPPRESS, ArgumentParser, Namespace
 from typing import Any, NoReturn
 
 from superlocalmemory.core import lessons as ls
@@ -29,11 +29,15 @@ RULES_SHOWN = 30
 
 def register_lesson_parsers(sub: Any) -> None:
     p = sub.add_parser("lessons", help="What you taught your agents about their actions")
-    p.add_argument("--json", action="store_true", help="machine-readable output")
-    p.add_argument("--profile", default="", help="another profile than the active one")
+    _common(p, json=False, profile="")
     act = p.add_subparsers(dest="lessons_action")
-    act.add_parser("list", help="every lesson and what it did")
-    add = act.add_parser("add", help="teach one yourself")
+
+    def command(name: str, text: str) -> ArgumentParser:
+        """Both options work before and after the command's name."""
+        return _common(act.add_parser(name, help=text), json=SUPPRESS, profile=SUPPRESS)
+
+    command("list", "every lesson and what it did")
+    add = command("add", "teach one yourself")
     add.add_argument("advice", help="what the agent should do instead")
     add.add_argument("--action", required=True, help=f"{', '.join(ls.ACTIONS)}, or tool:<name>")
     add.add_argument("--missing", action="append", default=[], metavar="FIELD")
@@ -46,10 +50,16 @@ def register_lesson_parsers(sub: Any) -> None:
     add.add_argument("--project", default="", help="only in this folder")
     add.add_argument("--note", action="store_true", help="only a note afterwards, no second look")
     for name, text in (("accept", "let it speak"), ("pause", "keep it, silent"), ("delete", "remove it and its counts")):
-        act.add_parser(name, help=text).add_argument("lesson_id")
-    act.add_parser("rules", help="saved rules that could become lessons")
-    for name in _MODES:
-        act.add_parser(name)
+        command(name, text).add_argument("lesson_id")
+    command("rules", "saved rules that could become lessons")
+    for name, text in (("on", "remind agents"), ("suggest", "learn, never speak"), ("off", "neither")):
+        command(name, text)
+
+
+def _common(p: ArgumentParser, *, json: Any, profile: Any) -> ArgumentParser:
+    p.add_argument("--json", action="store_true", default=json, help="machine-readable output")
+    p.add_argument("--profile", default=profile, help="another profile than the active one")
+    return p
 
 
 def _fail(message: str) -> NoReturn:

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Antigravity 2.x + legacy hook adapter for SuperLocalMemory (v4.2.45)."""
+"""Antigravity 2.x + legacy hook adapter for SuperLocalMemory (v4.2.46)."""
 import hashlib
 import json
 import os

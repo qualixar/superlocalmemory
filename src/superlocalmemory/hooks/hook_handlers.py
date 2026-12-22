@@ -165,9 +165,9 @@ def _after_lessons(main) -> int:
     import contextlib
     import io
 
-    raw = sys.stdin.read()
-    sys.stdin = io.StringIO(raw)
     try:
+        raw = sys.stdin.read()
+        sys.stdin = io.StringIO(raw)
         from superlocalmemory.hooks.lesson_hook import prompt_note
 
         note = prompt_note(raw)
