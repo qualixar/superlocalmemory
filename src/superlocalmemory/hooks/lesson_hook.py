@@ -118,7 +118,8 @@ class _Windows(dict):
         return True
 
 
-def _outcomes(state: dict[str, Any], lessons: list[ls.Lesson], call: ls.Call, counts, mark: str) -> list[tuple[str, str]]:
+def _outcomes(state: dict[str, Any], lessons: list[ls.Lesson], call: ls.Call, counts,
+              mark: str) -> list[tuple[str, str]]:
     """What the agent did about a lesson it was shown: the first later call of that action tells."""
     out = []
     for x in lessons:
@@ -193,13 +194,18 @@ _PASTE = re.compile(r"(?s)<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>")
 #: work through ``slm lessons add`` and the agent's own judgement.
 _CORRECTS = re.compile(
     r"\bwhy (?:did|are|do|have|would) you\b|\bi (?:already |have )?(?:told|asked|said to) you\b|\b(?:never|always)\b"
-    r"|\bfrom now on(?:wards)?\b|\bnext time\b|\bevery ?time\b|\bagain and again\b|\bstop (?:using|doing|running|adding|asking)\b"
+    r"|\bfrom now on(?:wards)?\b|\bnext time\b|\bevery ?time\b|\bagain and again\b"
+    r"|\bstop (?:using|doing|running|adding|asking)\b"
     r"|\b(?:do not|don['\u2019]t|you (?:should|must) (?:not|never|always)) \w+", re.I)
 NUDGE = (
-    "[SuperLocalMemory: the person may be correcting how you work. If this is meant to last beyond this task and it is "
-    "about an action you take (a command, an edit, starting an agent, sending something), save it once with the remember "
-    "tool: kind=\"rule\" and lesson={\"action\": \"...\", \"when\": [...], \"unless\": [words that would mean they asked for "
-    "it], \"advice\": \"what to do instead\", \"because\": \"their exact words\"}. If it is only about this task, or about "
+    "[SuperLocalMemory: the person may be correcting how you work. "
+    "If this is meant to last beyond this task and it is "
+    "about an action you take (a command, an edit, starting an agent, sending something), "
+    "save it once with the remember "
+    "tool: kind=\"rule\" and lesson={\"action\": \"...\", \"when\": [...], "
+    "\"unless\": [words that would mean they asked for "
+    "it], \"advice\": \"what to do instead\", \"because\": \"their exact words\"}. "
+    "If it is only about this task, or about "
     "taste, do nothing. Do not mention this note.]")
 
 
@@ -236,7 +242,8 @@ def _first_to_see(home: Path, session_id: str, prompt: str) -> bool:
     """An app may run several prompt hooks at once for one message; one of them handles it."""
     folder = home / "session_state"
     folder.mkdir(parents=True, exist_ok=True)
-    tag = hashlib.sha256(f"{session_id}\0{prompt}\0{int(time.time() // 20)}".encode("utf-8", "replace")).hexdigest()[:20]
+    seed = f"{session_id}\0{prompt}\0{int(time.time() // 20)}"
+    tag = hashlib.sha256(seed.encode("utf-8", "replace")).hexdigest()[:20]
     try:
         os.close(os.open(folder / f"lessons-seen-{tag}", os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:

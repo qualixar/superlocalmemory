@@ -26,7 +26,8 @@ def test_one_lesson_covers_every_apps_way_of_starting_an_agent(tool, args):
 
 def test_a_command_is_read_under_each_apps_field_name():
     rule = ls.parse_lesson({"action": "tool:Bash", "advice": "Move it to the trash.", "when": [
-        {"op": "has", "field": "command", "words": ["rm -r"]}, {"op": "has", "field": "command", "words": ["cache", "tmp"]}]})
+        {"op": "has", "field": "command", "words": ["rm -r"]},
+        {"op": "has", "field": "command", "words": ["cache", "tmp"]}]})
     assert rule.action == ls.RUN_COMMAND
     for tool, args in (("Bash", {"command": "RM -rf ./cache"}), ("run_command", {"CommandLine": "rm -r /tmp/x"}),
                        ("shell", {"command": ["rm", "-rf", "tmp"]})):
@@ -36,10 +37,12 @@ def test_a_command_is_read_under_each_apps_field_name():
 
 
 def test_lacks_path_and_count():
-    not_helpers = lesson(when=[{"op": "missing", "field": "model"}, {"op": "lacks", "field": "type", "words": ["explore"]}])
+    not_helpers = lesson(when=[{"op": "missing", "field": "model"},
+                               {"op": "lacks", "field": "type", "words": ["explore"]}])
     assert not ls.applies(not_helpers, ls.call_from("Agent", {"subagent_type": "Explore"}))
     assert ls.applies(not_helpers, ls.call_from("Agent", {"subagent_type": "builder"}))
-    generated = ls.parse_lesson({"action": "edit_file", "when": [{"op": "path", "words": ["dist/**"]}], "advice": "Edit src."})
+    generated = ls.parse_lesson({"action": "edit_file", "advice": "Edit src.",
+                                 "when": [{"op": "path", "words": ["dist/**"]}]})
     assert ls.applies(generated, ls.call_from("Write", {"file_path": "/w/p/dist/a.js"}, "/w/p"))
     assert not ls.applies(generated, ls.call_from("Write", {"file_path": "/w/p/src/a.js"}, "/w/p"))
     crowd = lesson(when=[{"op": "count", "n": 3, "minutes": 30}])
@@ -51,7 +54,8 @@ def test_lacks_path_and_count():
     ("Do a proper audit of this script from Fable", True), ("use fable for this one", True),
     ("No, use Fable here", True), ("not only Fable, Sonnet too", True), ("Stop. Use Fable now.", True),
     ("Why are you using Fable?", False), ("We should not use Fable because of the limit", False),
-    ("don\u2019t start Fable", False), ("Keep it on Sonnet instead of Fable", False), ("a fabled place", False), ("", False)])
+    ("don\u2019t start Fable", False), ("Keep it on Sonnet instead of Fable", False), ("a fabled place", False),
+    ("", False)])
 def test_a_request_silences_a_lesson_and_a_complaint_does_not(prompt, asked):
     assert ls.asked_for(prompt, ["fable"]) is asked
 
@@ -89,7 +93,9 @@ def test_the_tables_apply_twice_and_a_deleted_lesson_takes_its_events():
     m089.apply(conn)
     m089.apply(conn)
     assert m089.verify(conn)
-    conn.execute("INSERT INTO lessons VALUES ('l','p','','start_agent','[]','[]','a','','note','active','person','t','t')")
-    conn.execute("INSERT INTO lesson_events (profile_id,lesson_id,session_id,outcome,created_at,updated_at) VALUES ('p','l','s','spoke','t','t')")
+    conn.execute("INSERT INTO lessons VALUES "
+                 "('l','p','','start_agent','[]','[]','a','','note','active','person','t','t')")
+    conn.execute("INSERT INTO lesson_events (profile_id,lesson_id,session_id,outcome,created_at,updated_at) "
+                 "VALUES ('p','l','s','spoke','t','t')")
     conn.execute("DELETE FROM lessons")
     assert conn.execute("SELECT count(*) FROM lesson_events").fetchone()[0] == 0

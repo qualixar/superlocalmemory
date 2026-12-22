@@ -49,7 +49,8 @@ def register_lesson_parsers(sub: Any) -> None:
     add.add_argument("--because", default="", help="your own words")
     add.add_argument("--project", default="", help="only in this folder")
     add.add_argument("--note", action="store_true", help="only a note afterwards, no second look")
-    for name, text in (("accept", "let it speak"), ("pause", "keep it, silent"), ("delete", "remove it and its counts")):
+    for name, text in (("accept", "let it speak"), ("pause", "keep it, silent"),
+                       ("delete", "remove it and its counts")):
         command(name, text).add_argument("lesson_id")
     command("rules", "saved rules that could become lessons")
     for name, text in (("on", "remind agents"), ("suggest", "learn, never speak"), ("off", "neither")):
@@ -105,8 +106,9 @@ def from_args(args: Namespace) -> dict[str, Any]:
         if not (n.isdigit() and minutes.isdigit()):
             raise ls.LessonError("--count is N/MINUTES, for example 3/30")
         when.append({"op": ls.COUNT, "n": int(n), "minutes": int(minutes)})
+    project = os.path.abspath(os.path.expanduser(args.project)) if args.project else ""
     return {"action": args.action, "advice": args.advice, "when": when, "unless": _split(args.unless),
-            "because": args.because, "project": os.path.abspath(os.path.expanduser(args.project)) if args.project else "",
+            "because": args.because, "project": project,
             "style": ls.NOTE if args.note else ls.SECOND_LOOK}
 
 
@@ -201,7 +203,8 @@ def _do(args: Namespace) -> tuple[dict[str, Any], str]:
     if action == "rules":
         rows = _rules(who)
         text = "\n".join(f"- {r['rule']}  [{r['saved']}]" for r in rows) or "No saved rules about actions."
-        return {"rules": rows}, text + "\n\nAsk your agent to turn the ones you still want into lessons; each waits for your yes."
+        ask = "Ask your agent to turn the ones you still want into lessons; each waits for your yes."
+        return {"rules": rows}, f"{text}\n\n{ask}"
     named = {"profile_id": who} if who else {}
     if action == "add":
         lesson = from_args(args)

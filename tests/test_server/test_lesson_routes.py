@@ -90,7 +90,9 @@ def test_writing_needs_a_credential_and_a_bad_lesson_says_why(client):
 
 
 def test_the_command_line_teaches_lists_and_switches_off(client, monkeypatch, capsys, tmp_path):
-    monkeypatch.setattr(cli, "_ask", lambda method, path, body=None: client.request(method, "/api/v3/lessons" + path, json=body).json())
+    monkeypatch.setattr(cli, "_ask",
+                        lambda method, path, body=None: client.request(
+                            method, "/api/v3/lessons" + path, json=body).json())
     import argparse
 
     parser = argparse.ArgumentParser()
@@ -118,7 +120,8 @@ def test_the_command_line_teaches_lists_and_switches_off(client, monkeypatch, ca
 
 def test_saved_rules_about_actions_are_offered_once_per_memory():
     c = sqlite3.connect(":memory:")
-    c.execute("CREATE TABLE atomic_facts (memory_id, content, created_at, profile_id, memory_kind, memory_kind_source, lifecycle)")
+    c.execute("CREATE TABLE atomic_facts (memory_id, content, created_at, profile_id, "
+              "memory_kind, memory_kind_source, lifecycle)")
     rows = [("m1", "Never push to main without me.", "2026-02-01", "p", "rule", "caller", "warm"),
             ("m1", "Never push", "2026-02-01", "p", "rule", "caller", "warm"),
             ("m2", "I like blue.", "2026-02-02", "p", "rule", "caller", "warm"),
@@ -129,7 +132,8 @@ def test_saved_rules_about_actions_are_offered_once_per_memory():
 
 
 @pytest.mark.parametrize("answer, kept", [("", ""), ("plain words", "plain words"), ("{}", ""),
-                                          ('{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "memories"}}', "memories")])
+                                          ('{"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", '
+                                           '"additionalContext": "memories"}}', "memories")])
 def test_the_note_joins_whatever_the_hook_already_says(answer, kept):
     out = hook_handlers._joined(answer, "NOTE")
     assert "NOTE" in out and kept in out
@@ -142,12 +146,14 @@ def test_two_prompt_hooks_give_the_note_once_and_an_ordinary_message_none(client
     both = [hook(a, monkeypatch, capsys, session_id="s", prompt="Why did you push that? Never push without me.")
             for a in ("topic_shift", "auto_recall")]
     assert sum(lesson_hook.NUDGE[:30] in out for out in both) == 1
-    assert "correcting" not in hook("auto_recall", monkeypatch, capsys, session_id="s", prompt="Add a login page please")
+    assert "correcting" not in hook(
+        "auto_recall", monkeypatch, capsys, session_id="s", prompt="Add a login page please")
 
 
 def test_the_hook_returns_the_call_and_cues_still_work_when_lessons_break(client, monkeypatch, capsys):
     save(client, accept=True)
-    event = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "x"}, "session_id": "s", "cwd": "/w"}
+    event = {"hook_event_name": "PreToolUse", "tool_name": "Agent", "tool_input": {"prompt": "x"},
+             "session_id": "s", "cwd": "/w"}
     monkeypatch.setattr("superlocalmemory.hooks.event_delivery.deliver", lambda *a, **k: "acked")
     said = json.loads(hook("cue", monkeypatch, capsys, **event))["hookSpecificOutput"]
     assert said["permissionDecision"] == "deny" and "Name a model." in said["permissionDecisionReason"]

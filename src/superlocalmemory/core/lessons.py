@@ -244,7 +244,8 @@ def applies(lesson: Lesson, call: Call, counts: Mapping[int, int] | None = None)
 
 _SENTENCE = re.compile(r"[.!?\n;]+")
 #: Before the word in the same sentence, these turn a mention into a complaint or a ban.
-_AGAINST = re.compile(r"\b(?:not|never|no|stop|without|avoid|why|instead of|rather than|except|cannot)\b|n['\u2019]t\b", re.I)
+_AGAINST = re.compile(
+    r"\b(?:not|never|no|stop|without|avoid|why|instead of|rather than|except|cannot)\b|n['\u2019]t\b", re.I)
 #: "no, use X" and "not only X" ask for X all the same.
 _NOT_AGAINST = re.compile(r"^\s*no\b\s*,|\bnot (?:only|just)\b|\bno problem\b", re.I)
 
