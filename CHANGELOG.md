@@ -5,6 +5,25 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.46] - Unreleased
+
+Correct an agent once, and your agents get a second look before they do it again. [docs/lessons.md](docs/lessons.md)
+
+### Added
+- **Lessons.** A lesson ties your correction to the action it is about: starting an agent, running a command, editing a file, using the web, sending something, or any named tool. When an agent is about to repeat it, SLM returns that step once with your words; the same call then goes through. It is a reminder and never a permanent block, you see no approval, and any failure lets the step run. Works in Claude Code, Codex, Muse, Antigravity and Hermes; a lesson learned in one works in the others and survives a change of model.
+- **Your words decide.** Asking for the thing keeps its lesson quiet for your next messages, and a complaint about it does not. A lesson an agent saves speaks only when its quote is found in your own recent messages; otherwise it waits for your yes. Nothing is learned from usage statistics.
+- **You can see and choose.** `slm lessons` and **Memories, Lessons** in the dashboard show each lesson, how often agents changed course or went ahead, and by which model. Modes: on, learn only, off. An agent that ignores a lesson cannot switch it off; you are asked.
+- `remember(lesson=...)` over MCP, `slm lessons add|accept|pause|delete|rules|on|suggest|off`, and `/api/v3/lessons`. No new MCP tool.
+
+### Changed
+- The before-tool hook also runs for starting an agent, sending a message and MCP tools (about 0.1 s each). Before, saved cues could not fire there.
+- Schema 89: two new tables (M089). Memories, recall and ranking are untouched, and an older build still opens the store.
+
+### Known limits
+- Lessons cover actions. Corrections about taste have no tool call to catch.
+- Automatic spotting of corrections reads English; you can teach a lesson in any language.
+- Copilot, Cursor and VS Code cannot return a step, so lessons can be kept there but do not speak.
+
 ## [4.2.45] - 2026-12-19
 
 ### Fixed

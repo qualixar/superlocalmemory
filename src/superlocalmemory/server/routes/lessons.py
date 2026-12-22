@@ -6,6 +6,7 @@
     POST   /api/v3/lessons              save one   {lesson, accept?, profile_id?}
     PATCH  /api/v3/lessons/{lesson_id}  accept, pause or retire   {state, profile_id?}
     DELETE /api/v3/lessons/{lesson_id}
+    POST   /api/v3/lessons/mode         {mode: on | suggest | off}, for this computer
 
 A lesson that arrives without ``accept`` is an agent's: it is active only when its
 ``because`` is found in the person's own recent messages (``lesson_hook.said_by_person``),
@@ -90,7 +91,36 @@ def list_lessons(request: Request, profile_id: str = Query("", max_length=128)) 
         found = store.report(conn, profile)
     finally:
         conn.close()
-    return {"profile_id": profile, "lessons": found, "count": len(found)}
+    return {"profile_id": profile, "lessons": found, "count": len(found), "mode": _mode()}
+
+
+#: The person's word for each state of the ``delivery.lessons`` switch.
+MODES = {"on": "on", "suggest": "shadow", "off": "off"}
+
+
+class ModeBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mode: Literal["on", "suggest", "off"]
+
+
+def _mode() -> str:
+    from superlocalmemory.hooks.lesson_hook import mode
+
+    return {True: "on", False: "suggest", None: "off"}[mode(_db_path().parent)]
+
+
+@router.post("/mode")
+def set_mode(request: Request, body: ModeBody) -> dict[str, Any]:
+    from superlocalmemory.core.feature_flags import FlagState, write_flag
+    from superlocalmemory.server import write_identity
+    from superlocalmemory.server.rbac_enforce import require_permission
+
+    write_identity.require_write_actor(
+        request, getattr(request.app.state, "daemon_descriptor", None), actor_kind="lessons")
+    require_permission(request, Permission.MANAGE)  # it changes every profile on this computer
+    write_flag(_db_path().parent, "delivery.lessons", FlagState(MODES[body.mode]))
+    return {"ok": True, "mode": _mode()}
 
 
 @router.post("")

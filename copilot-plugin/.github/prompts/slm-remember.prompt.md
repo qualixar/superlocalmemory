@@ -504,3 +504,23 @@ The slm-cli skill has the full command reference.
 ---
 
 *SuperLocalMemory v4.2.45 · Qualixar · AGPL-3.0-or-later*
+
+## A lasting correction is a lesson, not a memory
+
+When the person corrects something you *do* (a command, an edit, starting an agent, sending something) and means it
+beyond this task, save a lesson. SLM then reminds every agent once, right before it is repeated:
+
+```
+remember(content="", kind="rule", lesson={
+  "action": "run_command",
+  "when": [{"op": "has", "field": "command", "words": ["git push"]}],
+  "unless": ["push it", "go ahead and push"],
+  "advice": "Show the diff and wait for a yes before pushing.",
+  "because": "never push without showing me the diff"})
+```
+
+- `because` is their exact words. If they are not found in their recent messages, the lesson waits for their approval.
+- `when` is as narrow as the correction. `unless` holds words that would mean they asked for it.
+- Not for one task only, not for taste (tone, colour, wording), and never from your own conclusion.
+- When a call comes back with "one second look", read it. Change the call if it applies. If the person asked for it as
+  it is, make the same call again.
