@@ -132,6 +132,14 @@ def outcome_signal(*, outcome_id: str, signal_name: str, signal_value: object,
             "signal_value": signal_value, "observed_ms": _now_ms()}
 
 
+def lesson_event(*, session_id: str, lesson_id: str, outcome: str, profile_id: str,
+                 app: str = "", model: str = "") -> dict:
+    """4.2.46: a lesson spoke, or what the agent did next. Ids and names, never the call."""
+    return {"kind": "lesson_event", "event_id": _event_id(), "profile_id": profile_id,
+            "session_id": session_id, "lesson_id": lesson_id, "outcome": outcome,
+            "app": app[:60], "model": model[:80], "observed_ms": _now_ms()}
+
+
 def session_finalize(*, session_id: str, profile_id: str) -> dict:
     return {"kind": "session_finalize", "event_id": _event_id(), "profile_id": profile_id,
             "session_id": session_id, "observed_ms": _now_ms()}

@@ -56,7 +56,8 @@ _GATED_TOOLS = "Bash|Read|Write|Edit|Glob|Grep|Agent|WebFetch|WebSearch|Notebook
 
 # 4.2.30 cue hook: tool cues before the tool, error cues after. The same matchers
 # as plugin-src/hooks/hooks.json (tests/test_hooks/test_host_hook_upgrade.py).
-_CUE_BEFORE_TOOLS = "Write|Edit|MultiEdit|Bash"
+#: 4.2.46: also starting an agent, sending something and any MCP tool, so a lesson can speak there.
+_CUE_BEFORE_TOOLS = "Write|Edit|MultiEdit|Bash|Agent|Task|spawn_agent|apply_patch|SendMessage|mcp__.*"
 _CUE_AFTER_TOOLS = "Write|Edit|MultiEdit|NotebookEdit|Bash"
 
 

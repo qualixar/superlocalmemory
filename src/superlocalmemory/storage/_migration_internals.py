@@ -285,6 +285,9 @@ from superlocalmemory.storage.migrations import (
 from superlocalmemory.storage.migrations import (
     M086_fact_vectors as _M086,
 )
+from superlocalmemory.storage.migrations import (
+    M089_lessons as _M089,
+)
 
 # Emit under the runner's logger name so operational log filters that key on
 # "superlocalmemory.storage.migration_runner" keep matching after this split.
@@ -379,6 +382,7 @@ _MODULES = {
     _M084.NAME: _M084,
     _M085.NAME: _M085,
     _M086.NAME: _M086,
+    _M089.NAME: _M089,
 }
 
 # Exact historical DDL fingerprints whose resulting schema is intentionally

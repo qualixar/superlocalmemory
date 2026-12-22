@@ -9,7 +9,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "search_web|web_search|web_fetch|read_file|edit_file|write_file|run_command|view_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "matcher": "search_web|web_search|web_fetch|read_file|edit_file|write_file|run_command|view_file|write_to_file|replace_file_content|multi_replace_file_content|invoke_subagent|send_message|call_mcp_tool",
         "hooks": [
           {
             "type": "command",
