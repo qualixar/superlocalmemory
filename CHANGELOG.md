@@ -19,6 +19,9 @@ Correct an agent once, and your agents get a second look before they do it again
 - The before-tool hook also runs for starting an agent, sending a message and MCP tools (about 0.1 s each). Before, saved cues could not fire there.
 - **Upgrading changes the store.** Schema 89 adds two tables (M089) on first start; memories, recall and ranking are untouched. As with every schema change, an older build refuses the upgraded store: to go back, use the restore point.
 
+### Security
+- Two new advisories, for LightGBM's SHAP prediction and the `transformers serve` web server, do not affect SuperLocalMemory, which uses neither. They are recorded in [dependency audit exceptions](docs/security/dependency-audit-exceptions.md); the tested, pinned versions are unchanged.
+
 ### Known limits
 - Lessons cover actions. Corrections about taste have no tool call to catch.
 - Automatic spotting of corrections reads English; you can teach a lesson in any language.

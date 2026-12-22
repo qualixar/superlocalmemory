@@ -94,9 +94,14 @@ jobs:
           # --locked: audit the committed lock; fail if it no longer matches pyproject.
           uv export --locked --no-dev --no-emit-project --format requirements-txt \
             --output-file /tmp/slm-runtime-requirements.txt
+          # Two advisories in features SLM never uses, with no usable fix yet:
+          # LightGBM SHAP prediction and the `transformers serve` web server.
+          # See docs/security/dependency-audit-exceptions.md.
           uvx --from pip-audit==2.9.0 pip-audit \
             --requirement /tmp/slm-runtime-requirements.txt \
-            --no-deps --disable-pip
+            --no-deps --disable-pip \
+            --ignore-vuln GHSA-fhjh-xqqj-cjf5 \
+            --ignore-vuln GHSA-p9cj-vqc4-6qf6
       - name: Reject high-confidence high-severity Python findings
         run: uvx --from bandit==1.8.6 bandit -r src/superlocalmemory -q -lll -iii
 

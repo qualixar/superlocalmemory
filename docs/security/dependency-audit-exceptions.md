@@ -1,28 +1,12 @@
 # Dependency audit exceptions
 
-The release dependency audit is fail-closed except for the exact advisories
-listed below. Each exception must name the transitive dependency path, explain
-why the vulnerable API is not reachable from untrusted input, and be removed
-as soon as a stable patched release is available.
+The release checks audit every locked runtime dependency. An advisory is ignored only when it is
+listed here by id, SuperLocalMemory does not use the affected feature, and no usable fix exists.
+Every other advisory fails the check.
 
-**Status as of 2026-11-14:** no exceptions remain. The audit fails on any
-known advisory.
+| Advisory | Package | What it affects | Why SuperLocalMemory is not affected | Remove when |
+|---|---|---|---|---|
+| [GHSA-fhjh-xqqj-cjf5](https://github.com/advisories/GHSA-fhjh-xqqj-cjf5) | `lightgbm` 4.6.0 (all releases up to 4.7.0) | SHAP prediction (`pred_contrib`) on a crafted text model file | It never asks for SHAP prediction, and loads only ranking models it trained and saved in its own store | LightGBM publishes a fix |
+| [GHSA-p9cj-vqc4-6qf6](https://github.com/advisories/GHSA-p9cj-vqc4-6qf6) | `transformers` 5.10.4 (fixed in 5.25.0) | The `transformers serve` web server | It never starts that server; models run in local worker processes | The embedding model is verified on 5.25.0 or later (5.17 removed a function its code calls) |
 
-## Closed exceptions
-
-- **GHSA-8mgp-746c-j5xp (NLTK, via llmlingua 0.2.2).** Ignored from 2026-10-02
-  because no patched release existed and SuperLocalMemory never reaches the
-  affected model-artifact APIs (LLMLingua calls only `nltk.sent_tokenize`).
-  NLTK 3.10.4 fixes it, together with eight further advisories published
-  against 3.10.3. SuperLocalMemory 4.2.18 pins `nltk==3.10.4` and the
-  `--ignore-vuln` line is removed from the audit.
-
----
-
-## Why these stay published
-
-Naming an advisory, proving the vulnerable API is unreachable from untrusted
-input, and committing to a removal condition is more useful to a reader than
-silence. Ignoring the advisories and saying nothing would be worse.
-
-The obligation that comes with publishing is that the entries must stay true: each one has to be rechecked against upstream releases, and removed once a stable patched release exists.
+Reviewed on 22 December 2026.
