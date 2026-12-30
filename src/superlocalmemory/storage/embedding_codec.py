@@ -25,9 +25,10 @@ import json
 import logging
 from typing import TYPE_CHECKING
 
-import numpy as np
-
 logger = logging.getLogger(__name__)
+
+# numpy is imported where a vector is encoded or decoded, not here: every open agent
+# session is an ``slm mcp`` process that imports this module and handles no vector.
 
 if TYPE_CHECKING:
     pass
@@ -111,6 +112,8 @@ def encode_embedding(vec: list[float] | None) -> bytes | None:
     """
     if vec is None:
         return None
+    import numpy as np
+
     return np.array(vec, dtype=np.float32).tobytes()
 
 
@@ -159,6 +162,8 @@ def decode_embedding(
                     "the store's vector width yet, so its length is not checked",
                     fact_id, len(raw) // 4,
                 )
+                import numpy as np
+
                 return np.frombuffer(raw, dtype=np.float32).tolist()
             # A torn write that happens to land on a 4-byte boundary is
             # indistinguishable from a short vector by length alone, and it was
@@ -173,6 +178,8 @@ def decode_embedding(
                 "are not reported)",
                 fact_id, len(raw), len(raw) // 4, expected_bytes(), _expected_dim,
             )
+        import numpy as np
+
         return np.frombuffer(raw, dtype=np.float32).tolist()
 
     if isinstance(raw, str):
@@ -209,6 +216,8 @@ def encode_float_vector(vec: list[float] | None) -> bytes | None:
     """Serialise any float vector to a little-endian float32 BLOB."""
     if vec is None:
         return None
+    import numpy as np
+
     return np.asarray(vec, dtype=np.float32).tobytes()
 
 
@@ -234,6 +243,8 @@ def decode_float_vector(
                 f"Corrupt {field} buffer for fact {fact_id!r}: {len(raw)} bytes "
                 f"is not a multiple of 4 (float32)"
             )
+        import numpy as np
+
         return np.frombuffer(raw, dtype=np.float32).tolist()
 
     if isinstance(raw, str):

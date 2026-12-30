@@ -35,6 +35,7 @@ import logging
 import sqlite3
 from pathlib import Path
 
+from superlocalmemory.core import mode_b_provider
 from superlocalmemory.storage.database import visible_fact_clause_for_connection
 
 from .base import (
@@ -241,7 +242,10 @@ def _try_llm(
     # Mode C uses the configured provider only: the Ollama path below
     # would post to the cloud host in config.llm.api_base.
     if mode == "b":
-        result = _call_ollama(prompt, facts, config)
+        route = mode_b_provider.summary_route(config)
+        call = {mode_b_provider.OLLAMA: _call_ollama,
+                mode_b_provider.CONFIGURED: _call_cloud_llm}.get(route)
+        result = call(prompt, facts, config) if call else None
         if result:
             return result, GENERATED_BY_LLM_B
     return None, GENERATED_BY_EXTRACTIVE

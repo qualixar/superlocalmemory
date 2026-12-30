@@ -1,7 +1,7 @@
 ---
 name: slm-remember
 description: Capture durable facts, decisions, constraints, and gotchas into SuperLocalMemory. Use when the user says "remember that", "save this decision", "note this constraint", when the user corrects something you do and means it from now on (saved as a lesson that reminds every agent before it is repeated), or when a session produces a conclusion worth persisting across sessions. Always recall first to avoid duplicates.
-version: "4.2.46"
+version: "4.2.47"
 agent: agent
 tools:
   - remember
@@ -526,4 +526,4 @@ remember(content="", kind="rule", lesson={
 
 ---
 
-*SuperLocalMemory v4.2.46 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.47 · Qualixar · AGPL-3.0-or-later*

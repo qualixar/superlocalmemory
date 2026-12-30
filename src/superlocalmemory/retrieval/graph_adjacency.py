@@ -157,8 +157,33 @@ def snapshot_from_maps(
             flat_weights.append(w)
         indptr[i + 1] = len(flat_indices)
 
-    indices = np.asarray(flat_indices, dtype=np.int64)
-    weights = np.asarray(flat_weights, dtype=np.float64)
+    return snapshot_from_csr(
+        node_ids, node_index,
+        (indptr, np.asarray(flat_indices, dtype=np.int64),
+         np.asarray(flat_weights, dtype=np.float64)),
+        entity_to_facts, fact_to_entities, graph_metrics,
+        source=source, profile_id=profile_id, fact_count=fact_count)
+
+
+def snapshot_from_csr(
+    node_ids: tuple[str, ...],
+    node_index: Mapping[str, int],
+    csr: tuple[np.ndarray, np.ndarray, np.ndarray],
+    entity_to_facts: Mapping[str, Iterable[str]],
+    fact_to_entities: Mapping[str, Iterable[str]],
+    graph_metrics: Mapping[str, Mapping[str, Any]] | None,
+    *,
+    source: str,
+    profile_id: str,
+    fact_count: int = 0,
+) -> AdjacencySnapshot:
+    """The snapshot over links already held as ``(indptr, indices, weights)``.
+
+    The one place entity maps and metrics join the arrays, whether the links came
+    from dictionaries (above) or from a stream (retrieval/adjacency_edges).
+    """
+    n = len(node_ids)
+    indptr, indices, weights = csr
 
     metrics = graph_metrics or {}
     pagerank = np.zeros(n, dtype=np.float64)

@@ -5,6 +5,28 @@ All notable changes to SuperLocalMemory will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [4.2.47] - 2026-12-31
+
+SuperLocalMemory needs far less memory, with the same answers, and four reported defects are fixed. Measured on a copy of a real store (65,518 memories, 957,000 links): the service and its models went from 4,870 MB to 2,997 MB after 60 searches, and the six-hourly maintenance peak from 6,073 MB to 994 MB. The same 60 questions returned the same results before and after.
+
+### Changed
+- **Maintenance reads memories a page at a time.** It loaded up to 50,000 complete memories, vectors included, every six hours. The state it leaves is unchanged.
+- **The entity graph is read in pages from the store**, not as one document from the Cozo copy: 26 MB instead of 712 MB at the peak, and 0.55 s instead of 2.2 s. The Cozo copy is now the fallback.
+- **The ranking model takes the graphics memory it needs** on Apple Silicon, not a 1 GiB block: about 830 MB instead of 1,800 MB. Scores are bit for bit the same. Your own `PYTORCH_MPS_LOW_WATERMARK_RATIO` is kept.
+- **The in-memory vector index is a mapped file** on macOS and Linux, so the system can take its memory back when it is short. The file has no name while it is in use.
+- **Each `slm mcp` process is about 14 MB smaller**: it no longer loads numpy or the web framework.
+
+### Fixed
+- **An incomplete or unreadable LanceDB copy is no longer used for recall (#368).** At start the copy is compared with the store in every profile. If vectors are missing, recall reads the store directly while they are added, then switches over. An unreadable copy is renamed to `lance.unreadable-<time>` and rebuilt; nothing is deleted. `slm doctor` reports a copy that is not in use.
+- **Exact quotes with a speaker label are no longer withheld (#366).** A sentence SLM copied as `[Assistant]: ...` failed its own source check. Facts withheld before this release: stop SLM and run `slm db fidelity --release-quotes`.
+- **One long text no longer switches off a remote reranker (#369).** When the endpoint answers 400, the texts are shortened and sent again, as the local reranker does, and the endpoint is not paused.
+- **Mode B summaries use the configured local provider (#367)**: consolidation, entity profiles, daily reflections, session summaries and project logs. They always called Ollama's API before. A provider that is not on this computer or the local network now gets nothing from these summaries in Mode B.
+
+Thanks to @refract99 for four precise reports, and for the patches that the fixes for #366, #367 and #369 build on.
+
+### Known limits
+- The memory figures are from one Apple Silicon Mac; Linux and Windows were not measured. Windows keeps the previous vector index loading.
+
 ## [4.2.46] - 2026-12-22
 
 Correct an agent once, and your agents get a second look before they do it again. [docs/lessons.md](docs/lessons.md)

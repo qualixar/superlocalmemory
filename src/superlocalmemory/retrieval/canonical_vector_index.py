@@ -168,7 +168,8 @@ class CanonicalVectorIndex(ChangeTrackedCache[_Partition]):
             part.matrix = matrix
             part.ids = list(ids)
             part.row_of = {fid: i for i, fid in enumerate(part.ids)}
-            part.live = np.ones(len(ids), dtype=bool)
+            part.live = np.zeros(matrix.shape[0], dtype=bool)  # the matrix may have spare rows
+            part.live[: len(ids)] = True
             part.size = len(ids)
         logger.info(
             "in-memory vector index: %d vectors for profile %s in %.0f ms%s",
@@ -265,11 +266,10 @@ def _upsert(part: _Partition, fact_id: str, vec: np.ndarray) -> None:
             grow = max(64, part.size // 2)
             part.matrix = np.vstack([part.matrix, np.zeros((grow, part.dim), np.float32)])
             part.live = np.concatenate([part.live, np.zeros(grow, dtype=bool)])
-            part.ids.extend([""] * grow)
         row = part.size
         part.size += 1
         part.row_of[fact_id] = row
-        part.ids[row] = fact_id
+        part.ids.append(fact_id)  # ``ids`` has one entry per used row, never a spare one
     part.matrix[row] = vec
     part.live[row] = True
 

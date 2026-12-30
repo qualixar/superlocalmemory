@@ -1090,6 +1090,8 @@ def _configure_scale_backends(engine, config) -> None:
             semantic = getattr(retrieval, "_semantic", None)
             if semantic is not None and lancedb_backend is not None:
                 semantic.set_scale_vector_backend(lancedb_backend)
+            elif semantic is not None:  # attached once its missing vectors are in (#368)
+                orchestrator.when_vectors_ready(semantic.set_scale_vector_backend)
         logger.info(
             "BackendOrchestrator: ready (cozo=%s, lancedb=%s)",
             "active" if cozo_backend else "off",

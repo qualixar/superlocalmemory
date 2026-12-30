@@ -99,12 +99,31 @@ _RECALL_DEADLINE_S = 1.0
 RECALL_DEADLINE_ENV = "SLM_REMOTE_RERANK_DEADLINE_S"
 _MIN_DEADLINE_S = 0.05
 
+# An endpoint refuses the WHOLE request when one pair is over its model's token limit
+# (llama-server: HTTP 400, "exceed_context_size_error"). The local cross-encoder
+# truncates instead, so a 400 is answered the same way: resend with every query and
+# document pair cut to this many characters, then to 3/4 of that, down to the floor.
+# A text that already fits is never touched, and the first request is sent whole.
+_FIRST_PAIR_CHARS = 2000
+_MIN_PAIR_CHARS = 250
+
 # Consecutive failures re-log at most this often. The first failure always
 # logs; the operator must never have to guess whether reranking is running.
 _FAILURE_RELOG_INTERVAL_S = 60.0
 
 class RemoteRerankerError(RuntimeError):
     """A remote rerank request failed (transport, status, or schema)."""
+
+
+class _RequestRefused(RemoteRerankerError):
+    """HTTP 400: possibly a text over the model's token limit."""
+
+
+def _shortened(body: dict[str, Any], pair_chars: int) -> dict[str, Any]:
+    """*body* with each query + document pair cut to ``pair_chars`` characters."""
+    query = body["query"][: pair_chars // 2]
+    room = pair_chars - len(query)
+    return {**body, "query": query, "documents": [d[:room] for d in body["documents"]]}
 
 
 class RemoteRerankerTimeout(RemoteRerankerError):
@@ -536,6 +555,7 @@ class RemoteReranker:
         """The request and its one permitted retry, inside ``deadline_at``."""
         last_error: RemoteRerankerError | None = None
         attempts = 0
+        whole, pair_chars = body, _FIRST_PAIR_CHARS
         while attempts < _MAX_ATTEMPTS:
             if deadline_at - time.monotonic() <= 0:
                 break
@@ -544,6 +564,16 @@ class RemoteReranker:
                 payload = self._post(headers, body, deadline_at)
             except RemoteRerankerTimeout:
                 raise  # never retried: it already spent the budget
+            except _RequestRefused:
+                shorter = body
+                while shorter == body and pair_chars >= _MIN_PAIR_CHARS:
+                    shorter = _shortened(whole, pair_chars)
+                    pair_chars = pair_chars * 3 // 4
+                if shorter == body:
+                    raise  # nothing left to cut: the 400 has another cause
+                body = shorter
+                attempts -= 1  # bounded by the cuts above, and by the deadline
+                continue
             except _RetryableRemoteError as exc:
                 last_error = RemoteRerankerError(str(exc))
                 continue
@@ -591,6 +621,8 @@ class RemoteReranker:
                     )
                     if resp.status_code >= 500:
                         raise _RetryableRemoteError(message)
+                    if resp.status_code == 400:
+                        raise _RequestRefused(message)
                     raise RemoteRerankerError(message)
         except httpx.TimeoutException as exc:
             raise RemoteRerankerTimeout(

@@ -1545,6 +1545,9 @@ date, a dropped "never"). It is read-only and safe while SLM runs. With SLM
 stopped, `--withhold FACT_ID` takes one fact out of answers (undo with
 `--release FACT_ID`). Or correct it with `slm update` and `slm review-correction`.
 
+`--release-quotes` puts back every withheld fact that is an exact sentence of its memory with the
+speaker's name in front (`[Assistant]: ...`), which versions before 4.2.47 withheld by mistake.
+
 ### `slm db regraph [--check] [--profile P]`
 
 Compare the graph copy of your memories (Cozo, on a promoted store) with the

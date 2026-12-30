@@ -18,6 +18,9 @@ from __future__ import annotations
 
 import importlib.util
 import logging
+import threading
+import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -100,6 +103,10 @@ class BackendOrchestrator:
         self._lancedb: Any = None
         self._tiers: Any = None
         self._backend_cache: dict[str, str] = {}
+        self._vector_lock = threading.Lock()
+        self._vector_ready: Callable[[Any], None] | None = None
+        self._vector_stop = threading.Event()
+        self._vector_thread: threading.Thread | None = None
         # Given accessors, not backends: a promotion or a rollback replaces
         # them underneath the worker, and a reference captured here would keep
         # writing into the projection that was just swapped out.
@@ -182,7 +189,7 @@ class BackendOrchestrator:
         if self._cozo:
             self._update_status("cozo", "active", self._cozo.health_check().get("edges", 0))
         if self._lancedb:
-            self._update_status("lancedb", "active", self._lancedb.health_check().get("vectors", 0))
+            self._admit_vector_copy()
         try:
             from superlocalmemory.core.tier_manager import set_backends
             set_backends(cozo=self._cozo, lancedb=self._lancedb)
@@ -493,6 +500,100 @@ class BackendOrchestrator:
         self._update_status("cozo", "active", self._cozo.health_check().get("edges", 0))
         return imported
 
+    # ------------------------------------------------------------------
+    # The vector copy is used only when it is complete (#368)
+    # ------------------------------------------------------------------
+
+    def _admit_vector_copy(self) -> None:
+        """Use the Lance copy now if it holds every memory; else complete it first.
+
+        Until it is complete ``get_vector_backend`` answers None and recall reads
+        sqlite-vec, which is the store itself.
+        """
+        from superlocalmemory.core import vector_projection_check as check
+
+        try:
+            held = set(self._lancedb.fact_ids())
+        except Exception as exc:  # noqa: BLE001 -- it opened, and its files cannot be read
+            logger.warning("LanceDB vectors unreadable: %s", exc)
+            if not self._replace_unreadable_vector_copy():
+                return
+            held = set()
+        try:
+            missing = len(check.missing_rows(self._db.db_path, held))
+        except Exception as exc:  # noqa: BLE001 -- unproven is not used
+            self._update_status("lancedb", "error", len(held), f"not verified: {exc}")
+            logger.warning("LanceDB copy could not be checked against the store (%s); recall "
+                           "reads the store directly", exc)
+            return
+        if not missing:
+            self._update_status("lancedb", "active", len(held))
+            return
+        self._update_status("lancedb", "rebuilding", len(held), f"{missing} vectors missing")
+        logger.warning("LanceDB copy lacks %d vectors; recall reads the store directly while "
+                       "they are added", missing)
+        self._vector_thread = threading.Thread(
+            target=self._complete_vector_copy, daemon=True, name="slm-lance-complete")
+        self._vector_thread.start()
+
+    def _complete_vector_copy(self) -> None:
+        from superlocalmemory.core import vector_projection_check as check
+
+        backend, path, stopped = self._lancedb, self._db.db_path, self._vector_stop.is_set
+        try:
+            done = check.complete(path, backend, stopped)
+            if stopped():
+                return
+            if not done:
+                raise RuntimeError("some vectors could not be added")
+            count = int(backend.health_check().get("vectors", 0))
+            with self._vector_lock:
+                self._update_status("lancedb", "active", count)
+                ready = self._vector_ready
+            # A memory saved between the last look and this line was projected while
+            # the copy was not in use; one more pass picks it up.
+            check.complete(path, backend, stopped)
+            if ready is not None:
+                ready(backend)
+            logger.info("LanceDB copy complete: %d vectors, now in use", count)
+        except Exception as exc:  # noqa: BLE001 -- derived data: the store keeps serving
+            if not stopped():
+                self._update_status("lancedb", "error", error=f"could not be completed: {exc}")
+                logger.warning("LanceDB copy could not be completed (%s); recall keeps reading "
+                               "the store directly. The next start tries again.", exc)
+
+    def when_vectors_ready(self, attach: Callable[[Any], None]) -> None:
+        """Call ``attach(backend)`` once the copy is in use, now or later."""
+        with self._vector_lock:
+            backend = self.get_vector_backend()
+            if backend is None:
+                self._vector_ready = attach
+                return
+        attach(backend)
+
+    def _replace_unreadable_vector_copy(self) -> bool:
+        """Move an unreadable copy aside and open an empty one; False if it cannot be.
+
+        Nothing is deleted: the folder is renamed beside the store. The copy is
+        derived, so the vectors are read from the store again.
+        """
+        lance_path = self._data_dir / "lance"
+        aside = self._data_dir / f"lance.unreadable-{time.strftime('%Y%m%d-%H%M%S')}"
+        if self._lancedb is not None:
+            self._lancedb.close()
+            self._lancedb = None
+        try:
+            lance_path.rename(aside)
+            self._open_lancedb(lance_path)
+        except Exception as exc:  # noqa: BLE001 -- the store keeps serving
+            self._lancedb = None
+            self._update_status("lancedb", "error", error=f"unreadable: {exc}")
+            logger.warning("Unreadable LanceDB copy could not be replaced: %s", exc)
+            return False
+        logger.warning("Unreadable LanceDB copy moved to %s and started again from the store. "
+                       "Delete that folder when you like.", aside)
+        return True
+
     def get_vector_backend(self) -> Any:
         """Return active vector backend or None."""
         if self._lancedb and self._lancedb_status() == "active":
@@ -592,6 +693,10 @@ class BackendOrchestrator:
         an orderly shutdown left its tokio runtime resident. Idempotent,
         because shutdown races call this twice.
         """
+        self._vector_stop.set()
+        completing = self._vector_thread
+        if completing is not None and completing is not threading.current_thread():
+            completing.join(timeout=10.0)
         try:
             self._drain.stop()
         except Exception:
@@ -656,21 +761,27 @@ class BackendOrchestrator:
             logger.warning("CozoDB init failed: %s", exc)
             self._cozo = None
 
+    def _open_lancedb(self, lance_path: Path) -> None:
+        from superlocalmemory.vector.lancedb_backend import LanceDBVectorBackend
+
+        # v3.7.6 (#72): honor the configured embedding width instead of the
+        # hardcoded 768d, so custom endpoints (e.g. 1024d Qwen3-Embedding) work.
+        dimension = getattr(getattr(self._config, "embedding", None), "dimension", None)
+        self._lancedb = LanceDBVectorBackend(str(lance_path), dimension=dimension)
+
     def _init_lancedb(self) -> None:
+        lance_path = self._data_dir / "lance"
         try:
-            from superlocalmemory.vector.lancedb_backend import LanceDBVectorBackend
-            lance_path = self._data_dir / "lance"
-            # v3.7.6 (#72): honor the configured embedding width instead of the
-            # hardcoded 768d, so custom endpoints (e.g. 1024d Qwen3-Embedding) work.
-            dimension = getattr(
-                getattr(self._config, "embedding", None), "dimension", None
-            )
-            self._lancedb = LanceDBVectorBackend(str(lance_path), dimension=dimension)
-            self._update_status("lancedb", "not_initialized")
-            logger.info("LanceDB initialized at %s", lance_path)
+            self._open_lancedb(lance_path)
         except Exception as exc:
             logger.warning("LanceDB init failed: %s", exc)
             self._lancedb = None
+            # Only a copy that is there and cannot be opened: not a missing library.
+            if not ((lance_path / "embeddings.lance").exists()
+                    and self._replace_unreadable_vector_copy()):
+                return
+        self._update_status("lancedb", "not_initialized")
+        logger.info("LanceDB initialized at %s", lance_path)
 
     # v3.7.9 (scale MEDIUM-2): _migrate_cozo/_migrate_lancedb were dead code —
     # never called anywhere — and bypassed the staged prepare→verify→promote
