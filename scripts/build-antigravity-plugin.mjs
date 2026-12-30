@@ -350,6 +350,32 @@ def is_subagent(data, cwd, current_marker):
     return recent_full_start(cwd, current_marker)
 
 
+def starts_a_turn(data, marker, prompt):
+    """True once per message from the person, not once per model step.
+
+    Antigravity runs PreInvocation before EVERY model call and repeats the message
+    (lastUserInput) each time; invocationNum is 0 only on the first call of a turn.
+    Recalling on each one searched and injected again after every tool result. A host
+    that sends no invocationNum is answered once per different message."""
+    inv = data.get("invocationNum")
+    if isinstance(inv, int) and not isinstance(inv, bool):
+        return inv == 0
+    if marker is None:
+        return True
+    seen = marker.with_name(marker.name + ".turn")
+    digest = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()
+    try:
+        if seen.read_text(encoding="utf-8") == digest:
+            return False
+    except (OSError, UnicodeError):
+        pass
+    try:
+        seen.write_text(digest, encoding="utf-8")
+    except OSError:
+        pass
+    return True
+
+
 def already_past_first_turn(data):
     """True when this conversation already has prior turns (prevents duplicate init)."""
     inv = data.get("invocationNum")
@@ -437,7 +463,7 @@ def main():
             parked = take_cue(marker)
             recalled = ""
             prompt = extract_user_prompt(data)
-            if len(prompt) >= 8:
+            if len(prompt) >= 8 and starts_a_turn(data, marker, prompt):
                 recalled = extract_context(
                     slm("auto_recall", {"prompt": prompt, "session_id": session_id, "cwd": cwd}, timeout=4)
                 )
@@ -471,6 +497,7 @@ def main():
             # silent success and failed-with-output accurately).
             if marker and start_rc == 0:
                 write_marker(marker, cwd, full=not lite)
+                starts_a_turn(data, marker, start_prompt)  # this message is answered
         finally:
             if claim is not None:
                 try:

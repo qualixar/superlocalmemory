@@ -129,7 +129,7 @@ comes back at that step instead of at the start of every session. Each cue is
 | `tool:NAME[:TEXT]` | that tool is used (any letter case). `TEXT` is a case-insensitive piece of the Bash command, never a regular expression | `tool:Bash:git push` |
 | `error:TEXT` | a tool's output (the first 8 KB, after the tool ran) contains the text, in any letter case | `error:database is locked` |
 | `repo:NAME` | a folder in the working directory's path is called `NAME` | `repo:superlocalmemory` |
-| `date:YYYY-MM-DD` | today (UTC) is that day or later | `date:2026-11-20` |
+| `date:YYYY-MM-DD` | today (UTC) is that day or one of the six after it; shown once a day, in one conversation | `date:2026-11-20` |
 
 At most 8 cues per memory, 200 characters each, one line each. A malformed cue is
 refused with `INVALID_CUE` before anything is saved. Cues bind to the memory's

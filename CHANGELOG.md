@@ -22,6 +22,9 @@ SuperLocalMemory needs far less memory, with the same answers, and four reported
 - **One long text no longer switches off a remote reranker (#369).** When the endpoint answers 400, the texts are shortened and sent again, as the local reranker does, and the endpoint is not paused.
 - **Mode B summaries use the configured local provider (#367)**: consolidation, entity profiles, daily reflections, session summaries and project logs. They always called Ollama's API before. A provider that is not on this computer or the local network now gets nothing from these summaries in Mode B.
 
+- **Antigravity: memories are added once per message, not at every model step.** Antigravity runs the hook before each model call and repeats your message, so since 4.2.45 SLM searched and could inject again after every tool result. A reminder tied to a tool still arrives mid-turn.
+- **Date reminders end.** A memory saved with a `date:` cue came back in every new conversation and subagent, on any subject, from that day on. It now comes back once a day for a week. All apps.
+
 Thanks to @refract99 for four precise reports, and for the patches that the fixes for #366, #367 and #369 build on.
 
 ### Known limits

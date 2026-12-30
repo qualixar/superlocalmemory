@@ -12,7 +12,8 @@ CONTRACT
   The kill switch wins.
 - Every memory is shown at most once per conversation: the receipts of earlier
   deliveries (``core.need_gate.shown_in_session``) and a small marker file for
-  the case where receipts are switched off.
+  the case where receipts are switched off. A date cue is about the day, not the step, so
+  it is shown once a day across all conversations, for ``DATE_DAYS`` days.
 - A cue pushes a memory whatever its origin (the minimal firewall, D-53, never hides a memory
   from the brain); the text is shown as evidence, never as an instruction.
 - The text goes through the shared renderer (``core.injection.render_context``),
@@ -87,6 +88,36 @@ def _mark(home: Path, session_id: str, fact_ids: frozenset[str]) -> None:
         logger.info("cue marker not written: %s", exc)
 
 
+def _dates_path(home: Path) -> Path:
+    return home / "session_state" / "date-cues.json"
+
+
+def _dated_today(home: Path) -> frozenset[str]:
+    """Facts whose date cue was already delivered today (UTC), in any conversation."""
+    try:
+        saved = json.loads(_dates_path(home).read_text(encoding="utf-8"))
+        return frozenset(saved["ids"]) if saved["day"] == _today() else frozenset()
+    except (OSError, ValueError, TypeError, KeyError):
+        return frozenset()
+
+
+def _today() -> str:
+    from datetime import UTC, datetime
+
+    return datetime.now(UTC).date().isoformat()
+
+
+def _mark_dates(home: Path, fact_ids: frozenset[str]) -> None:
+    path = _dates_path(home)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"day": _today(), "ids": sorted(_dated_today(home) | fact_ids)}),
+                        encoding="utf-8")
+        path.chmod(0o600)
+    except OSError as exc:
+        logger.info("date cue marker not written: %s", exc)
+
+
 def _render(hits) -> str:
     from superlocalmemory.core import cue_triggers as ct
     from superlocalmemory.core.injection import InjectableMemory, render_context
@@ -125,7 +156,7 @@ def _compute(payload: object, box: dict) -> None:
     conn = open_read_only(str(db_path))
     try:
         conn.execute("PRAGMA busy_timeout = 300")
-        hits = ct.find(conn, profile, event, shown=shown)
+        hits = ct.find(conn, profile, event, shown=shown, dated=_dated_today(home))
     finally:
         conn.close()
     if not hits:
@@ -139,6 +170,7 @@ def _compute(payload: object, box: dict) -> None:
     from superlocalmemory.outcomes.receipts import Pull
 
     box["mark"] = (home, event.session_id, frozenset(h.fact_id for h in hits))
+    box["dates"] = (home, frozenset(h.fact_id for h in hits if h.reason.startswith(f"{ct.DATE}:")))
     box["out"] = {"hookSpecificOutput": {"hookEventName": event.name, "additionalContext": text}}
     box["pull"] = Pull(home, db_path, profile, event.session_id or None, "cue", "",
                        tuple((h.fact_id, 1.0) for h in hits), CLIENT)
@@ -198,6 +230,8 @@ def main() -> int:
     sys.stdout.flush()
     if box.get("mark") and box["mark"][1]:
         _mark(*box["mark"])
+    if box.get("dates") and box["dates"][1]:
+        _mark_dates(*box["dates"])
     if box.get("pull") is not None:
         _within(RECEIPT_S, _record, box["pull"])
     return 0

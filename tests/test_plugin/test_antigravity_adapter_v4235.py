@@ -173,9 +173,10 @@ def test_the_reminder_reaches_the_agent_exactly_once(tmp_path):
 def test_the_reminder_comes_before_recalled_text_in_one_message(tmp_path):
     stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
     env = _env(tmp_path)
+    _pre_invocation(env, "conv-both", turn=0)  # the conversation's start
     _pre_tool(env, "conv-both")
 
-    r = _pre_invocation(env, "conv-both", prompt="How did we configure the SQLite cache hook?")
+    r = _pre_invocation(env, "conv-both", turn=0, prompt="How did we configure the SQLite cache hook?")
 
     text = _injected(r)
     assert "ARGS:hook cue" in text and "ARGS:hook auto_recall" in text
@@ -338,3 +339,45 @@ def test_every_tool_the_full_profile_offers_fits_antigravitys_64_character_limit
     # The server and its tool names are not renamed to get there.
     assert list(config["mcpServers"]) == ["superlocalmemory"]
     assert (ANTIGRAVITY / "scripts" / "antigravity_hook_adapter.py").exists()
+
+
+def _calls(tmp_path, env, conv, steps):
+    """What each PreInvocation of one conversation injected, as Antigravity sends them."""
+    out = []
+    for inv, message in steps:
+        data = {"conversationId": conv, "rootConversationId": conv, "workspacePaths": ["/repo"],
+                "lastUserInput": message, "hookEventName": "PreInvocation"}
+        if inv is not None:
+            data["invocationNum"] = inv
+        r = run(["python3", str(ADAPTER), "pre-invocation"], env, stdin=json.dumps(data))
+        text = _injected(r) or ""
+        out.append("start" if "ARGS:hook start" in text else "recall" if "hook auto_recall" in text else "")
+    return out
+
+
+FIRST, SECOND = "How is the cache invalidated?", "Now write the failing test"
+
+
+def test_a_message_is_recalled_once_however_many_steps_the_turn_takes(tmp_path):
+    """PreInvocation runs before every model call with the same lastUserInput."""
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    got = _calls(tmp_path, _env(tmp_path), "steps", [
+        (0, FIRST), (1, FIRST), (2, FIRST), (3, FIRST), (0, SECOND), (1, SECOND), (2, SECOND),
+        (0, SECOND)])  # the same words sent again are a new message
+    assert got == ["start", "", "", "", "recall", "", "", "recall"]
+
+
+def test_a_host_without_invocation_numbers_recalls_once_per_message(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    got = _calls(tmp_path, _env(tmp_path), "old", [
+        (None, FIRST), (None, FIRST), (None, SECOND), (None, SECOND), (None, FIRST)])
+    assert got == ["start", "", "recall", "", "recall"]
+
+
+def test_a_tool_reminder_still_arrives_in_the_middle_of_a_turn(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    assert _calls(tmp_path, env, "mid", [(0, FIRST)]) == ["start"]
+    _pre_tool(env, "mid")
+    text = _injected(_pre_invocation(env, "mid", turn=1, prompt=FIRST))
+    assert "ARGS:hook cue" in text and "auto_recall" not in text

@@ -8,7 +8,7 @@ A cue is ``kind:pattern`` attached to a memory (``remember(cues=[...])``):
     tool:Bash:git push           a tool name, then an optional part of the Bash command
     error:database is locked     a phrase in what a tool just printed
     repo:superlocalmemory        a folder name in the working directory's path
-    date:2026-11-20              from this UTC date on
+    date:2026-11-20              from this UTC date, for a week, once a day
 
 Matching is deterministic and visible: ``fnmatch`` for paths, case-insensitive
 substrings for tools and errors, equality for repository names, a date compare.
@@ -50,6 +50,9 @@ ERROR_WINDOW = 8192
 #: Cues read per event and memories shown per event (routing-only).
 MAX_SCAN = 2000
 MAX_FIRED = 5
+#: Days a date cue keeps coming back. It had no end: a reminder for 1 December was
+#: put in front of every new conversation and subagent, on any subject, for good.
+DATE_DAYS = 7
 
 EDIT_TOOLS = frozenset({"edit", "write", "multiedit", "notebookedit"})
 READ_TOOLS = frozenset({"read"})
@@ -261,7 +264,7 @@ def matches(cue: Cue, event: Event, today: date) -> bool:
         return _repo_matches(cue.pattern, event.cwd)
     if cue.kind == DATE:
         try:
-            return today >= date.fromisoformat(cue.pattern)
+            return 0 <= (today - date.fromisoformat(cue.pattern)).days < DATE_DAYS
         except ValueError:  # a stored row that no door would have accepted
             return False
     return False
@@ -315,18 +318,22 @@ def _kinds_for(event: Event) -> tuple[str, ...]:
 
 def find(conn: sqlite3.Connection, profile_id: str, event: Event, *,
          today: date | None = None, shown: Iterable[str] = (),
+         dated: Iterable[str] = (),
          limit: int = MAX_FIRED) -> list[Hit]:
     """The memories to show on ``event``: cue matches, then lease warnings.
 
     ``conn`` is only read. ``shown`` holds fact ids this conversation already
     got (``need_gate.shown_in_session``); a cue or lease warning fires at most
-    once per conversation per memory. A store without the cue or lease tables
+    once per conversation per memory. ``dated`` holds the facts whose date cue was
+    already delivered today, in any conversation. A store without the cue or lease tables
     answers ``[]``.
     """
     today = today or datetime.now(UTC).date()
-    seen = set(shown)
+    seen, dated = set(shown), set(dated)
     hits: list[Hit] = []
     for hit in (*_cue_hits(conn, profile_id, event, today), *_lease_hits(conn, profile_id, event)):
+        if hit.reason.startswith(f"{DATE}:") and hit.fact_id in dated:
+            continue
         if hit.fact_id not in seen:
             seen.add(hit.fact_id)
             hits.append(hit)
