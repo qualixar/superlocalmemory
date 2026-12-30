@@ -38,6 +38,9 @@ DEFAULT_RULES = {
         "capture_bugs": True,
         "capture_preferences": True,
         "capture_session_summary": True,
+        # 4.2.47: a memory "File changed: x.py" for every edit was two in five of one real
+        # store, and nothing reads them. The files are in the session's handoff instead.
+        "capture_file_changes": False,
         "min_confidence": 0.5,
     },
 }
@@ -133,6 +136,10 @@ class RulesEngine:
         capture = self._rules.get("auto_capture", {})
         return bool(capture.get("enabled", True)
                     and capture.get("capture_session_summary", True))
+
+    def captures_file_changes(self) -> bool:
+        capture = self._rules.get("auto_capture", {})
+        return bool(capture.get("enabled", True) and capture.get("capture_file_changes", False))
 
     def get_recall_config(self) -> dict:
         """Get auto-recall configuration."""

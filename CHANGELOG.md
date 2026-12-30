@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [4.2.47] - 2026-12-31
 
-SuperLocalMemory needs far less memory, with the same answers, and four reported defects are fixed. Measured on a copy of a real store (65,518 memories, 957,000 links): the service and its models went from 4,870 MB to 2,997 MB after 60 searches, and the six-hourly maintenance peak from 6,073 MB to 994 MB. The same 60 questions returned the same results before and after.
+SuperLocalMemory needs far less memory, with the same answers; a new session opens where the last one stopped, in any app; and four reported defects are fixed. Measured on a copy of a real store (65,518 memories, 957,000 links): the service and its models went from 4,870 MB to 2,997 MB after 60 searches, and the six-hourly maintenance peak from 6,073 MB to 994 MB. The same 60 questions returned the same results before and after.
+
+### Added
+- **A new session opens where the last one stopped, whichever app it was in.** What you asked, how the last reply ended, the branch, commits and uncommitted files of the last session in this project. Leave work in Antigravity and Claude Code opens with it. `session_init` returns it too, so apps without hooks (Cursor, VS Code) get it. One small private file per project on your computer: three sessions, 30 days, secrets redacted, removed by any erasure, off with `capture_session_summary`.
+- **Memory comes before the web search.** When memories cover a search, the agent gets them first and the search is returned once; the same search asked again runs. Page fetches are never stopped. At most five times in a conversation.
+- **Once in a conversation**, when nothing matched your message, the agent is told that memory can still be asked.
 
 ### Changed
+- **Only feedback and outcomes are captured, not every word.** `observe` kept a whole message for containing a word like "using", "issue" or "error". It now keeps the sentences that decide, fix or prefer something, and never questions, pasted text, code or an app's own notices. On 1,432 real captures this keeps 2% of the text. It also obeys the `auto_capture` settings, which the service ignored.
+- **An edited file is no longer a memory.** "File changed: x.py" was 10,688 of 27,538 memories in one real store, and nothing reads them. `auto_capture.capture_file_changes` brings it back. Memories you already have are not touched.
 - **Maintenance reads memories a page at a time.** It loaded up to 50,000 complete memories, vectors included, every six hours. The state it leaves is unchanged.
 - **The entity graph is read in pages from the store**, not as one document from the Cozo copy: 26 MB instead of 712 MB at the peak, and 0.55 s instead of 2.2 s. The Cozo copy is now the fallback.
 - **The ranking model takes the graphics memory it needs** on Apple Silicon, not a 1 GiB block: about 830 MB instead of 1,800 MB. Scores are bit for bit the same. Your own `PYTORCH_MPS_LOW_WATERMARK_RATIO` is kept.
@@ -17,6 +24,10 @@ SuperLocalMemory needs far less memory, with the same answers, and four reported
 - **Each `slm mcp` process is about 14 MB smaller**: it no longer loads numpy or the web framework.
 
 ### Fixed
+- **Memories found before a web search now reach the agent.** The hook printed them as plain text, which Claude Code and Codex drop for that event, without an error. Copilot's session start had the same fault. Grok discards what a session start or a message hook returns, so there the text is handed over at the next tool call.
+- **The last session's summary was never shown at a session start**: it was dropped for want of a prompt to compare it with.
+- **Antigravity: your first message gets its own memories**, as in Claude Code. It got only the session start.
+- **Short fragments are shown as the memory they came from** ("release SuperLocalMemory V4" said nothing), unless part of that memory was since corrected.
 - **An incomplete or unreadable LanceDB copy is no longer used for recall (#368).** At start the copy is compared with the store in every profile. If vectors are missing, recall reads the store directly while they are added, then switches over. An unreadable copy is renamed to `lance.unreadable-<time>` and rebuilt; nothing is deleted. `slm doctor` reports a copy that is not in use.
 - **Exact quotes with a speaker label are no longer withheld (#366).** A sentence SLM copied as `[Assistant]: ...` failed its own source check. Facts withheld before this release: stop SLM and run `slm db fidelity --release-quotes`.
 - **One long text no longer switches off a remote reranker (#369).** When the endpoint answers 400, the texts are shortened and sent again, as the local reranker does, and the endpoint is not paused.
@@ -28,6 +39,7 @@ SuperLocalMemory needs far less memory, with the same answers, and four reported
 Thanks to @refract99 for four precise reports, and for the patches that the fixes for #366, #367 and #369 build on.
 
 ### Known limits
+- The Copilot hooks follow GitHub's published contract and were not run inside Copilot. Copilot and Cursor accept no memories on a message; there the agent asks with `recall`.
 - The memory figures are from one Apple Silicon Mac; Linux and Windows were not measured. Windows keeps the previous vector index loading.
 
 ## [4.2.46] - 2026-12-22

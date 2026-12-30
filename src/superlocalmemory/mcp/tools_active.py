@@ -473,7 +473,7 @@ def register_active_tools(server, get_engine: Callable) -> None:
                 capture_meta = {**capture_meta, "profile_id": named, "scope": "personal"}
             stored = await asyncio.to_thread(
                 auto.capture,
-                content,
+                decision.text or content,
                 category=decision.category,
                 metadata=capture_meta,
             )

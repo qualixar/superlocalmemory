@@ -13,21 +13,42 @@ from typing import Any, Callable
 
 logger = logging.getLogger(__name__)
 
-# Patterns that indicate capture-worthy content
+# Patterns that indicate capture-worthy content. A topic word alone ("using", "bug", "issue",
+# "error") is in most working messages and says nothing was decided or fixed: until 4.2.47 it
+# kept the whole message as a decision.
 _DECISION_PATTERNS = [
-    r"(?i)\b(decided|chose|picked|selected|went with|using|switched to)\b",
-    r"(?i)\b(because|reason|rationale|due to|since)\b.*\b(chose|use|prefer)\b",
+    r"(?i)\b(decided|chose|picked|selected|went with|switched to)\b",
+    r"(?i)\b(because|reason|rationale|due to|since)\b.*\b(chose|prefer)\b",
 ]
 
 _BUG_PATTERNS = [
-    r"(?i)\b(fixed|resolved|solved|root cause|bug|issue|error)\b",
-    r"(?i)\b(the (?:fix|solution|problem) (?:was|is))\b",
+    # An outcome, not a request for one ("get this fixed") and not its absence ("still not fixed").
+    r"(?i)^(?!.*\b(?:get|have|need|needs|want|not|never|be)\b.{0,30}\b(?:fixed|resolved|solved)\b)"
+    r".*\b(fixed|resolved|solved|root cause)\b",
+    r"(?i)\b(the (?:fix|solution) (?:was|is))\b",
 ]
 
 _PREFERENCE_PATTERNS = [
     r"(?i)\b(prefer|always use|never use|I like|I hate|don't like)\b",
     r"(?i)\b(convention|standard|style|pattern)\b.*\b(is|should be|must be)\b",
+    # Feedback meant to last: how the agent should or should not work from here on.
+    r"(?i)\bfrom now on(?:wards)?\b|\bnext time\b|\bstop (?:using|doing|running|adding|asking)\b"
+    r"|\byou (?:should|must) (?:not|never|always)\b"
+    r"|(?:^|[,;:]\s*|\b(?:please|should|must|to|and|but|so|I|you|we)\s+)(?:always|never) \w+",
 ]
+
+#: What an app adds to a message, and what the person pasted: not their words.
+_NOT_SAID = re.compile(
+    r"(?s)<(system-reminder|task-notification|cross-session-message|pasted_content|command-[a-z]+|local-command-[a-z]+)\b"
+    r"[^>]*>.*?(?:</\1\b[^>]*>|\Z)|```.*?(?:```|\Z)")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+|\n+")
+#: A note this short is kept whole; of a longer message, or one that also asks something, only
+#: the sentences that say it.
+NOTE_CHARS = 400
+KEPT_CHARS = 800
+#: Longer than this is a brief or a document, not feedback (the lessons hook uses the same limit).
+FEEDBACK_MAX_CHARS = 6000
+_PASTED = re.compile(r"(?s)<pasted_content\b[^>]*>(.*?)</pasted_content\b[^>]*>")
 
 
 @dataclass(frozen=True)
@@ -38,6 +59,8 @@ class CaptureDecision:
     confidence: float
     category: str  # "decision", "bug", "preference", "session_summary", "none"
     reason: str
+    #: What to save: the note itself, or only the sentences of a long message that say it.
+    text: str = ""
 
 
 class AutoCapture:
@@ -70,34 +93,56 @@ class AutoCapture:
     def evaluate(self, content: str) -> CaptureDecision:
         """Evaluate whether content should be auto-captured.
 
-        Returns a CaptureDecision with capture=True/False,
-        confidence score, and category.
+        Returns a CaptureDecision with capture=True/False, confidence score, category and the
+        ``text`` to save. Pasted text, the app's own notices, code and questions are never a
+        reason to save; of a long message only the sentences that decide, fix or prefer
+        something are kept (4.2.47).
         """
         if not self._enabled:
             return CaptureDecision(False, 0.0, "none", "auto-capture disabled")
 
-        if len(content.strip()) < 20:
+        said = _NOT_SAID.sub("\n", content).strip()
+        if not said:  # only a paste (dictation arrives as one): it counts as theirs
+            said = _NOT_SAID.sub("\n", "\n".join(_PASTED.findall(content))).strip()
+        if len(said) > FEEDBACK_MAX_CHARS:
+            return CaptureDecision(False, 0.0, "none", "a document, not feedback")
+        if len(said) < 20:
             return CaptureDecision(False, 0.0, "none", "content too short")
+        # A question asks; it does not tell.
+        told = [s.strip() for s in _SENTENCE.split(said) if s.strip() and not s.strip().endswith("?")]
 
         # Check for decisions
         if self._capture_decisions:
-            score = self._match_patterns(content, _DECISION_PATTERNS)
-            if score >= self._min_confidence:
-                return CaptureDecision(True, score, "decision", "decision pattern detected")
+            found = self._found(told, said, _DECISION_PATTERNS, "decision", "decision pattern detected")
+            if found:
+                return found
 
         # Check for bug fixes
         if self._capture_bugs:
-            score = self._match_patterns(content, _BUG_PATTERNS)
-            if score >= self._min_confidence:
-                return CaptureDecision(True, score, "bug", "bug fix pattern detected")
+            found = self._found(told, said, _BUG_PATTERNS, "bug", "bug fix pattern detected")
+            if found:
+                return found
 
         # Check for preferences
         if self._capture_preferences:
-            score = self._match_patterns(content, _PREFERENCE_PATTERNS)
-            if score >= self._min_confidence:
-                return CaptureDecision(True, score, "preference", "preference pattern detected")
+            found = self._found(told, said, _PREFERENCE_PATTERNS, "preference",
+                                "preference pattern detected")
+            if found:
+                return found
 
         return CaptureDecision(False, 0.0, "none", "no patterns matched")
+
+    def _found(self, told: list[str], said: str, patterns: list[str], category: str,
+               reason: str) -> CaptureDecision | None:
+        """The sentences matching ``patterns``, as a decision to save them; None below the floor."""
+        scored = [(s, self._match_patterns(s, patterns)) for s in told]
+        hits = [s for s, score in scored if score > 0]
+        best = max((score for _s, score in scored), default=0.0)
+        if len(" ".join(hits)) < 20 or best < self._min_confidence:
+            return None
+        mixed = "?" in said or len(said) > NOTE_CHARS  # working talk around it: keep only what tells
+        text = " ".join(hits)[:KEPT_CHARS] if mixed else said
+        return CaptureDecision(True, best, category, reason, text)
 
     def capture(self, content: str, category: str = "", metadata: dict | None = None) -> bool:
         """Store content via engine or store_fn if auto-capture decides to.

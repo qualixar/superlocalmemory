@@ -4,12 +4,7 @@
     "sessionStart": [
       {
         "type": "command",
-        "bash": "slm hook mandate 2>/dev/null || true",
-        "timeoutSec": 5
-      },
-      {
-        "type": "command",
-        "bash": "slm hook start 2>/dev/null || true",
+        "bash": "SLM_CLIENT=copilot slm hook open 2>/dev/null || true",
         "timeoutSec": 15
       }
     ],
@@ -21,15 +16,23 @@
       },
       {
         "type": "command",
-        "bash": "slm hook stop_outcome 2>/dev/null || true",
+        "bash": "SLM_CLIENT=copilot slm hook stop_outcome 2>/dev/null || true",
         "timeoutSec": 10
       }
     ],
     "userPromptSubmitted": [
       {
         "type": "command",
-        "bash": "slm hook topic_shift 2>/dev/null || true",
+        "bash": "SLM_CLIENT=copilot slm hook note 2>/dev/null || true",
         "timeoutSec": 3
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "WebSearch|WebFetch",
+        "type": "command",
+        "bash": "SLM_CLIENT=copilot slm hook before_web 2>/dev/null || true",
+        "timeoutSec": 5
       }
     ],
     "postToolUse": [

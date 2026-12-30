@@ -42,6 +42,8 @@ RULES_MAX = 3
 DECISIONS_MAX = 2
 LITE_WINDOW_S = 600
 LITE_CAP_BYTES = 600
+#: Extra room at a session start for what the last session here was doing (hooks/handoff.py).
+HANDOFF_BYTES = 1000
 
 KIND_SEM = "sem"
 KIND_LEX = "lex"

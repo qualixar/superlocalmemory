@@ -28,6 +28,7 @@ def _posted_contents(mock_post) -> list[str]:
 
 def _run_checkpoint(path: str) -> list[str]:
     with patch('superlocalmemory.hooks.hook_handlers._daemon_post') as post, \
+            patch('superlocalmemory.hooks.hook_handlers._captures_file_changes', return_value=True), \
             patch('sys.stdin', io.StringIO(json.dumps({'tool_input': {'file_path': path}}))), \
             patch('sys.stdin.isatty', return_value=False):
         with pytest.raises(SystemExit):

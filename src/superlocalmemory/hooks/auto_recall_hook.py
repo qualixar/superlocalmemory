@@ -324,6 +324,49 @@ def _gated_results(results: list[dict], query: str) -> list[tuple[dict, object]]
     return [(results[int(row["_i"])], rel) for row, rel in kept]
 
 
+#: A fact shorter than this is a fragment ("release SuperLocalMemory V4"): it names a thing
+#: and says nothing about it.
+FRAGMENT_CHARS = 90
+
+
+def _fuller(gated: list[tuple[dict, object]]) -> list[tuple[dict, object]]:
+    """Fragments shown as the memory they came from, one entry per memory (4.2.47).
+
+    Only when every fact of that memory is still current (the store's own rule) and the
+    fragment is still in its words: a replaced or edited sentence must not come back inside its
+    parent. Otherwise, and on any error, the fact is shown as it was."""
+    short = [str(r.get("fact_id", "")) for r, _rel in gated
+             if len(str(r.get("content", ""))) < FRAGMENT_CHARS and r.get("fact_id")]
+    if not short:
+        return gated
+    try:
+        from superlocalmemory.core.block_sources import current_filter
+
+        marks = ",".join("?" for _ in short)
+        with _gate_conn() as conn:
+            current = current_filter(conn).replace("f.", "s.")
+            whole = {row[0]: (row[1], " ".join(str(row[2]).split())) for row in conn.execute(
+                "SELECT f.fact_id, m.memory_id, m.content FROM atomic_facts f "
+                "JOIN memories m ON m.memory_id = f.memory_id AND m.profile_id = f.profile_id "
+                f"WHERE f.fact_id IN ({marks}) AND "
+                "(SELECT COUNT(*) FROM atomic_facts s WHERE s.memory_id = m.memory_id) = "
+                "(SELECT COUNT(*) FROM atomic_facts s WHERE s.memory_id = m.memory_id "
+                f"AND s.lifecycle IN ('active', 'warm', 'cold'){current})", short).fetchall()}
+    except Exception:
+        return gated
+    out, seen = [], set()
+    for result, rel in gated:
+        memory, text = whole.get(str(result.get("fact_id", "")), ("", ""))
+        part = " ".join(str(result.get("content", "")).split())
+        longer = len(text) > len(part) and part.rstrip(".").lower() in text.lower()
+        if longer and memory in seen:
+            continue
+        if longer:
+            seen.add(memory)
+        out.append((dict(result, content=text) if longer else result, rel))
+    return out
+
+
 def _recall_rules() -> dict:
     """The ``auto_recall`` rules (the relevance floors), ``{}`` when they cannot be read."""
     try:
@@ -370,6 +413,7 @@ def _format_envelope(results: list[dict], response: dict | None = None,
                 return {}
         else:
             gated = [(r, None) for r in results]
+        gated = _fuller(gated)
         inj = [
             InjectableMemory(
                 content=str(r.get("content", "")),
@@ -410,6 +454,39 @@ def _format_envelope(results: list[dict], response: dict | None = None,
         # could leak unredacted stored text. No memory is safer than unbounded,
         # unredacted memory when the mandatory renderer fails.
         return {}
+
+
+NOTHING_FOUND = ("SuperLocalMemory found nothing new for this message. If the answer may be in past "
+                 "work, call its recall tool with the key words before searching the web or "
+                 "asking the person.")
+#: A shorter message is rarely a question about past work.
+NOTICE_MIN_CHARS = 24
+
+
+def _nothing_found(session_id: str, prompt: str) -> dict:
+    """Once in a conversation, say that memory can still be asked (4.2.47); then ``{}``.
+
+    An agent that is told nothing goes straight to the web, as if memory had never been there."""
+    import hashlib
+
+    try:
+        from superlocalmemory.core.need_gate import rule
+        from superlocalmemory.core.relevance import clean_query
+
+        if not session_id or rule(prompt) is not None or len(clean_query(prompt)) < NOTICE_MIN_CHARS:
+            return {}
+        folder = os.path.join(os.path.dirname(_turn_folder()), "nothing-found")
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        for old in os.listdir(folder):
+            path = os.path.join(folder, old)
+            if _wall() - os.stat(path).st_mtime > 30 * 86400:
+                os.unlink(path)
+        name = hashlib.sha256(str(session_id).encode()).hexdigest()[:24]
+        os.close(os.open(os.path.join(folder, name), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except Exception:  # already said, or it could not be remembered: silence, never a repeat
+        return {}
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit",
+                                   "additionalContext": NOTHING_FOUND}}
 
 
 def _switched_off() -> bool:
@@ -476,7 +553,7 @@ def main() -> int:
     try:
         socket_result = _try_socket_first(prompt, session_id, budget)
         if socket_result is not None:
-            sys.stdout.write(json.dumps(socket_result) if socket_result else "{}")
+            sys.stdout.write(json.dumps(socket_result or _nothing_found(session_id, prompt)))
             return 0
     except _DaemonBusy:
         # The socket is there and did not answer: the daemon is busy. A second recall or an
@@ -503,14 +580,14 @@ def main() -> int:
         sys.stdout.write("{}")
         return 0
 
-    if not results:
+    if results is None:  # no answer at all: say nothing about what memory holds
         sys.stdout.write("{}")
         return 0
 
     try:
         envelope = _format_envelope(results, response=getattr(results, "response", None),
-                                    query=prompt)
-        sys.stdout.write(json.dumps(envelope))
+                                    query=prompt) if results else {}
+        sys.stdout.write(json.dumps(envelope or _nothing_found(session_id, prompt)))
     except Exception:
         sys.stdout.write("{}")
 

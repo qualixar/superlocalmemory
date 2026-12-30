@@ -201,6 +201,33 @@ def handle_hook(action: str) -> None:
     # Grok CLI sends camelCase keys; every handler below reads snake_case.
     from superlocalmemory.hooks.payload_keys import normalize_stdin
     normalize_stdin()
+    from superlocalmemory.hooks import host_output
+
+    if host_output.is_grok():
+        os.environ.setdefault("SLM_CLIENT", "grok")
+        answer = host_output.for_grok(action, _payload(), lambda: _run_hook(action))
+        if answer is not None:
+            sys.stdout.write(answer)
+            sys.exit(0)
+    _run_hook(action)
+
+
+def _hook_open() -> None:
+    """The session start for apps that read only JSON from it (Copilot, VS Code)."""
+    from superlocalmemory.hooks.host_output import as_session_start, printed
+
+    print(as_session_start(printed(_hook_start)))
+
+
+def _hook_note() -> None:
+    """Note the message for the next session, in apps that take no text back on a message."""
+    from superlocalmemory.hooks import handoff
+
+    handoff.note_prompt(_payload(), _project_folder())
+    print("{}")
+
+
+def _run_hook(action: str) -> None:
     trigger = INJECTING_ACTIONS.get(action)
     if trigger and _recall_switched_off(trigger):
         sys.stdout.write("{}")
@@ -226,7 +253,10 @@ def handle_hook(action: str) -> None:
         from superlocalmemory.hooks.stop_outcome_hook import main as _main
         sys.exit(_main())
     if action == "auto_recall":
+        from superlocalmemory.hooks import handoff
         from superlocalmemory.hooks.auto_recall_hook import main as _main
+
+        handoff.note_prompt(_payload(), _project_folder())  # the next session opens with it
         sys.exit(_after_lessons(_main))
     # v3.4.43 — event-based mid-session recall signals.
     # Replace the time-based 15/30-min nag in _hook_checkpoint with these.
@@ -262,6 +292,8 @@ def handle_hook(action: str) -> None:
     handlers = {
         "mandate": _hook_mandate,
         "start": _hook_start,
+        "open": _hook_open,
+        "note": _hook_note,
         "gate": _hook_gate,
         "init-done": _hook_init_done,
         "checkpoint": _hook_checkpoint,
@@ -425,7 +457,7 @@ def _hook_start() -> None:
     project_dir = os.environ.get("CLAUDE_PROJECT_DIR", os.getcwd())
     # The agent's session id reaches the context command so its injection
     # receipts can be grouped by session (4.2.30 D-14).
-    child_env = dict(os.environ, SLM_CLIENT="claude-code")
+    child_env = dict(os.environ, SLM_CLIENT=os.environ.get("SLM_CLIENT") or "claude-code")
     session_id = _payload_session_id()
     if session_id:
         child_env["CLAUDE_SESSION_ID"] = session_id
@@ -515,12 +547,10 @@ _LEARN_INTERVAL = 1800    # 30 minutes
 
 
 def _hook_checkpoint() -> None:
-    """Auto-observe file changes + periodic recall/learn reminders.
+    """Log which file changed, for the session's own summary.
 
-    1. Directly calls `slm observe` for file change tracking (no Claude needed)
-    2. Suggests richer observe to Claude
-    3. Periodic recall refresh reminder
-    4. Periodic learn/patterns reminder
+    Saves no memory unless ``auto_capture.capture_file_changes`` is on (4.2.47): a file name
+    is not knowledge. The agent saves what was decided and why with ``remember``.
     """
     now = int(time.time())
 
@@ -545,14 +575,15 @@ def _hook_checkpoint() -> None:
 
             # v3.4.13: Route through daemon HTTP (not subprocess) to prevent
             # memory blast from concurrent embedding_worker spawns.
-            _daemon_post("/remember", {  # PostToolUse limit: 5 s
-                "content": f"File changed: {basename}",
-                "tags": "hook-file-change",
-                "idempotency_key": (
-                    f"hook-file-change:{_safe_hash(file_path)}:"
-                    f"{now // max(_OBSERVE_COOLDOWN, 1)}"
-                ),
-            }, timeout=2.0)
+            if _captures_file_changes():
+                _daemon_post("/remember", {  # PostToolUse limit: 5 s
+                    "content": f"File changed: {basename}",
+                    "tags": "hook-file-change",
+                    "idempotency_key": (
+                        f"hook-file-change:{_safe_hash(file_path)}:"
+                        f"{now // max(_OBSERVE_COOLDOWN, 1)}"
+                    ),
+                }, timeout=2.0)
 
             # Log to session activity
             try:
@@ -560,11 +591,6 @@ def _hook_checkpoint() -> None:
                     f.write(f"{now}|{basename}\n")
             except Exception:
                 pass
-
-            # Suggest richer observe to Claude (with semantic context)
-            print(f"[SLM-AUTO] File changed: {basename}"
-                  " — Call SuperLocalMemory's observe tool with a 1-line"
-                  " summary of what was changed and why.")
 
     # v3.4.43: Periodic 15/30-min recall/learn nags REMOVED.
     # Reason: time-based reminders fired regardless of conversational state —
@@ -584,6 +610,24 @@ def _hook_checkpoint() -> None:
 # ---------------------------------------------------------------------------
 # 5. STOP — Stop hook (session end)
 # ---------------------------------------------------------------------------
+
+def _payload() -> dict:
+    """The hook's stdin payload (already buffered by ``handle_hook``), or ``{}``."""
+    import io
+
+    stream = sys.stdin
+    if not isinstance(stream, io.StringIO):
+        return {}
+    try:
+        data = json.loads(stream.getvalue() or "{}")
+    except ValueError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _project_folder() -> str:
+    return os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+
 
 def _payload_flag(name: str) -> bool:
     """A true boolean ``name`` in the hook's stdin payload (already buffered), else False."""
@@ -774,6 +818,15 @@ def _hook_stop(deadline: "HookDeadline | None" = None) -> None:
     if watchdog is not None:
         watchdog.cancel()
     sys.exit(0)
+
+
+def _captures_file_changes() -> bool:
+    try:
+        from superlocalmemory.hooks import rules_engine
+
+        return rules_engine.load().captures_file_changes()
+    except Exception:  # an unreadable setting saves nothing
+        return False
 
 
 def _captures_session_summary() -> bool:

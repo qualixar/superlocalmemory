@@ -1375,8 +1375,11 @@ class ObserveBuffer:
                 build_engine_ingestion_command,
             )
             from superlocalmemory.core.ingestion_command import IngestionRequest
+            from superlocalmemory.hooks import rules_engine
             from superlocalmemory.hooks.auto_capture import AutoCapture
-            decision = AutoCapture().evaluate(content)
+
+            # The person's own switches: until 4.2.47 this path read none of them.
+            decision = AutoCapture(config=rules_engine.load().get_capture_config()).evaluate(content)
             if not decision.capture:
                 _emit_event(
                     "memory.dropped",
@@ -1393,11 +1396,15 @@ class ObserveBuffer:
                     "confidence": round(decision.confidence, 3),
                 }
 
+            # Only what was decided, fixed or preferred is kept of a long message.
+            kept = prepare_user_text(
+                getattr(self._engine, "_config", None), decision.text or content,
+            ).text
             scope_config = getattr(self._engine._config, "scope", None)
             scope = getattr(scope_config, "default_scope", "personal")
             command = build_engine_ingestion_command(self._engine)
             receipt = command.submit(IngestionRequest(
-                content=content,
+                content=kept,
                 profile_id=profile_id or self._engine._profile_id,
                 source_type="http-observe",
                 idempotency_key=f"observe:v1:{content_hash}",

@@ -515,7 +515,11 @@ class TestHookInitDone:
 # ───────────────────────────────────────────────────────────────────
 
 class TestHookCheckpoint:
-    """_hook_checkpoint: rate-limited auto-observe on Write/Edit."""
+    """_hook_checkpoint: rate-limited note of a changed file, saved only when asked for (4.2.47)."""
+
+    @pytest.fixture(autouse=True)
+    def _asked_for(self, monkeypatch):
+        monkeypatch.setattr("superlocalmemory.hooks.hook_handlers._captures_file_changes", lambda: True)
 
     @patch("superlocalmemory.hooks.hook_handlers._daemon_post")
     def test_observes_file_change(self, mock_daemon_post, capsys, _clean_rate_locks):
@@ -537,9 +541,7 @@ class TestHookCheckpoint:
         assert "main.py" in call_args[0][1]["content"]
         assert call_args[0][1]["idempotency_key"].startswith("hook-file-change:")
 
-        out = capsys.readouterr().out
-        assert "[SLM-AUTO]" in out
-        assert "main.py" in out
+        assert capsys.readouterr().out == ""  # no request to save something at every edit
 
     @patch("superlocalmemory.hooks.hook_handlers._daemon_post")
     def test_rate_limits_same_file(self, mock_daemon_post, capsys, _clean_rate_locks):
@@ -589,8 +591,6 @@ class TestHookCheckpoint:
 
         assert exc_info.value.code == 0
         mock_daemon_post.assert_called()
-        out = capsys.readouterr().out
-        assert "[SLM-AUTO]" in out
 
     @patch("superlocalmemory.hooks.hook_handlers._daemon_post")
     def test_logs_to_activity_file(self, mock_daemon_post, _clean_rate_locks):
@@ -744,9 +744,7 @@ class TestHookCheckpoint:
                 with pytest.raises(SystemExit):
                     handle_hook("checkpoint")
 
-        mock_daemon_post.assert_called()
-        out = capsys.readouterr().out
-        assert "b.py" in out
+        assert "b.py" in mock_daemon_post.call_args[0][1]["content"]
 
 
 # ───────────────────────────────────────────────────────────────────

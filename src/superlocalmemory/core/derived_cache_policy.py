@@ -38,7 +38,15 @@ def sync_cache_with_redaction(config: Any) -> bool:
 
 
 def clear_cache_after_erasure() -> bool:
-    """After an erasure, drop the cache so no derived copy of erased text remains."""
+    """After an erasure, drop the cache so no derived copy of erased text remains.
+
+    The session handoffs quote messages and replies, so they go too (4.2.47)."""
+    try:
+        from superlocalmemory.hooks.handoff import clear
+
+        clear()
+    except Exception as exc:
+        logger.warning("session handoffs not cleared after erasure: %s", exc)
     try:
         from superlocalmemory.cache import clear_derived_cache
 

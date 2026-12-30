@@ -231,9 +231,12 @@ class SlmHermesPlugin:
         event = {"hook_event_name": "PreToolUse", "tool_name": str(kwargs.get("tool_name") or ""),
                  "tool_input": kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {},
                  "session_id": str(kwargs["session_id"]), "cwd": os.getcwd()}
+        # Since 4.2.47 a web search that memory can answer is returned once, with the memories.
+        web = "search" in event["tool_name"].lower() and "web" in event["tool_name"].lower()
+        action, limit = ("before_web", 5) if web else ("cue", 2)
         try:
-            done = subprocess.run([binary, "hook", "cue"], input=json.dumps(event, default=str), text=True,
-                                  capture_output=True, timeout=2, check=False)
+            done = subprocess.run([binary, "hook", action], input=json.dumps(event, default=str), text=True,
+                                  capture_output=True, timeout=limit, check=False)
             said = json.loads(done.stdout or "{}").get("hookSpecificOutput") or {}
         except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
             return None

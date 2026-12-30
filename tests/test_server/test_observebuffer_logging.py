@@ -19,6 +19,7 @@ def _decision():
         category="decision",
         confidence=0.75,
         reason="decision pattern detected",
+        text="",
     )
 
 

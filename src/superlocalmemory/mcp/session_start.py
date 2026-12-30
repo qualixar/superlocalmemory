@@ -183,7 +183,7 @@ INIT_CONTEXT_CAP_BYTES = 4000
 INIT_ROWS_CAP_BYTES = 1920
 
 
-def _context(engine, named, response, memories, cfg):
+def _context(engine, named, response, memories, cfg, handoff=()):
     try:
         # WS-4: each unit says how far to trust it (disputes, changed sources).
         from superlocalmemory.core.context_packer import annotate
@@ -208,6 +208,7 @@ def _context(engine, named, response, memories, cfg):
         context = render_context(
             memories, mode=str(getattr(engine, "mode", "B")).upper(), cfg=cfg, wrap=True,
             cap_bytes=max(600, INIT_CONTEXT_CAP_BYTES - spent), mem_max_chars=400,
+            handoff=handoff,
         )
     except Exception:
         context = ""
@@ -345,6 +346,8 @@ async def session_init(
         the_query = query or session_context_query(project_path)
         sid = session_id.strip() or f"slm-{datetime.now(UTC):%Y%m%d}-{uuid.uuid4().hex[:8]}"
         client = agent_id.strip() or shared._get_agent_id()
+        # An app with no hooks of its own learns here what the last session in this project did.
+        handoff = await asyncio.to_thread(_last_session, project_path, pid, session_id)
         begun = _begin(engine)
         channel = begun.treatment.channel if begun is not None else None
 
@@ -358,7 +361,7 @@ async def session_init(
             pins, standing, upcoming = _priority_facts(engine, pid, project_path, response, the_query)
             rendered, stored = await asyncio.to_thread(
                 _deliver_session, engine, named, pid, sid, the_query, response, pins,
-                standing, relevant, max_results, client, begun_)
+                standing, relevant, max_results, client, begun_, handoff=handoff)
             return response, degraded, relevant, upcoming, rendered, stored
 
         response, degraded, relevant, upcoming, (context, rows), stored = await fetch_and_deliver(
@@ -387,6 +390,13 @@ async def session_init(
         return {"success": False, "error": str(exc)}
 
 
+def _last_session(project_path, pid, session_id):
+    from superlocalmemory.hooks.handoff import last_here
+
+    return last_here(project_path.strip(), profile=pid, session_id=session_id.strip(),
+                     stopped_only=True) if project_path.strip() else ()
+
+
 def _start_inputs(engine, profile_id):
     from superlocalmemory.hooks.rules_engine import RulesEngine
     from superlocalmemory.mcp.request_profile import requested_profile, tool_profile
@@ -404,13 +414,13 @@ def _start_inputs(engine, profile_id):
     return named, pid, rules, refused
 
 
-def _render_session(engine, named, response, pins, standing, relevant, limit):
+def _render_session(engine, named, response, pins, standing, relevant, limit, handoff=()):
     from superlocalmemory.core.config import InjectionConfig
 
     cfg = getattr(getattr(engine, "config", None), "injection", None)
     cfg = cfg if isinstance(cfg, InjectionConfig) else None
     memories = _injectable(pins, standing, relevant, limit)
-    context = _context(engine, named, response, memories, cfg)
+    context = _context(engine, named, response, memories, cfg, handoff)
     return context, _memory_rows(memories, relevant, limit, cfg, context)
 
 
@@ -430,7 +440,7 @@ def _begin(engine):
 
 
 def _deliver_session(engine, named, pid, sid, query, response, pins, standing, relevant, limit,
-                     client=None, begun=None):
+                     client=None, begun=None, handoff=()):
     """Render the session context through the injection receipts (D-22, D-33):
     a recall row may be withheld at random and on record; a pinned fact or a
     standing rule never is, however it arrived (the store decides, W0-01)."""
@@ -452,7 +462,8 @@ def _deliver_session(engine, named, pid, sid, query, response, pins, standing, r
     return receipts.deliver_recorded(
         plan, db_path, shown_rows,
         fact_id=lambda r: r.fact.fact_id,
-        render=lambda kept: _render_session(engine, named, response, pins, standing, kept, limit),
+        render=lambda kept: _render_session(engine, named, response, pins, standing, kept, limit,
+                                            handoff),
         shown=_shown_ids,
     )
 

@@ -11,9 +11,8 @@ WHY THIS HOOK EXISTS
 End users typically have hundreds-to-thousands of relevant memories in their
 local SLM. When Claude is about to issue a WebSearch or WebFetch, there's a
 high chance the answer (or strong constraints on the answer) is already in
-SLM. This hook forces a recall pass on the search query/URL and injects the
-top hits as a system-reminder BEFORE the web call fires. Claude must consider
-the local memories before committing to the external call.
+SLM. This hook recalls on the search query/URL and hands the agent the top hits
+BEFORE a search runs, so it can answer from memory instead.
 
 PERFORMANCE
 ===========
@@ -26,18 +25,20 @@ CONTRACT
 ========
 - Reads Claude Code stdin: {"tool_input": {"query"|"url"|"prompt": "..."}}
 - On non-trivial query: asks the daemon's hook queue (only memories the answer
-  check supports, never one this conversation already got) and injects them as a
-  system-reminder block. A queue that found nothing relevant is the answer.
+  check supports, never one this conversation already got). A search is returned once
+  with them as the reason, a page fetch gets them beside its result (see _answer).
+  A queue that found nothing relevant is the answer.
 - Only when the queue cannot answer (daemon down, no answer in time, an error)
   does it run `slm recall <query> --limit 5` instead, within what is left of
   _HOOK_BUDGET_SEC, so the whole hook ends before the host's 5 s timeout.
 - On empty/short query / recall failure / SLM down: silent exit 0.
-- Always exit 0 — never blocks the web call.
+- Always exit 0. The same search asked again always runs.
 """
 
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import time
@@ -199,6 +200,61 @@ def _queue_context(query: str, session_id: str) -> str | None:
         return None
 
 
+#: Searches one conversation is stopped at; later ones run, with the memories beside the result.
+WEB_STOPS = 5
+STOP_NOTE = ("SuperLocalMemory already holds memories about this search. Read them first. If they "
+             "answer it, do not search; if they may be out of date or are not enough, make the "
+             "same call again and it will run.")
+BESIDE_NOTE = ("SuperLocalMemory already holds memories about this. If they contradict the page, "
+               "say so.")
+
+
+def _answer(payload: dict[str, Any], query: str, memories: str) -> dict:
+    """The memories in the shape a host delivers from PreToolUse (4.2.47).
+
+    Plain text printed here never reached the agent: Claude Code and Codex read only JSON from
+    this event. ``additionalContext`` arrives with the tool's result, after the web was used, so
+    a search is returned once with the memories as the reason; the same search then runs."""
+    out: dict[str, Any] = {"hookEventName": "PreToolUse"}
+    tool = str(payload.get("tool_name") or "").lower().replace("_", "")
+    if "search" in tool and _first_stop(str(payload.get("session_id") or ""), query):
+        out.update(permissionDecision="deny",
+                   permissionDecisionReason=f"{_SHIM_PREFIX}] {STOP_NOTE}\n\n{memories}")
+    else:
+        out["additionalContext"] = f"{_SHIM_PREFIX}] {BESIDE_NOTE}\n\n{memories}"
+    if os.environ.get("SLM_CLIENT") == "copilot":  # its CLI reads the flat fields, VS Code the nested
+        return {**{k: v for k, v in out.items() if k != "hookEventName"}, "hookSpecificOutput": out}
+    return {"hookSpecificOutput": out}
+
+
+def _first_stop(session_id: str, query: str) -> bool:
+    """True once per search and conversation, at most ``WEB_STOPS`` times. Hashes only.
+    False when it cannot be remembered: the same search must never be stopped twice."""
+    import hashlib
+
+    if not session_id:
+        return False
+    try:
+        from superlocalmemory.hooks._outcome_common import session_state_dir
+
+        folder = session_state_dir() / "web-stops"
+        folder.mkdir(mode=0o700, exist_ok=True)
+        for old in folder.iterdir():
+            if time.time() - old.stat().st_mtime > 30 * 86400:
+                old.unlink(missing_ok=True)
+        path = folder / hashlib.sha256(session_id.encode()).hexdigest()[:24]
+        seen = path.read_text(encoding="utf-8").split() if path.exists() else []
+        mark = hashlib.sha256(" ".join(query.lower().split()).encode()).hexdigest()[:16]
+        if mark in seen or len(seen) >= WEB_STOPS:
+            return False
+        fd = os.open(path, os.O_CREAT | os.O_WRONLY | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as out:
+            out.write(" ".join([*seen, mark]))
+        return True
+    except (OSError, UnicodeError):
+        return False
+
+
 def main() -> int:
     """Entry point. Always returns 0 — fail-open contract."""
     try:
@@ -240,17 +296,7 @@ def main() -> int:
             sections.append(memory_evidence)
         if not sections:
             return 0
-        combined = "\n\n".join(sections)
-        sys.stdout.write(
-            "<system-reminder>\n"
-            f'{_SHIM_PREFIX} — fired before WebSearch/WebFetch on query: "{preview}"]\n'
-            "You're about to search the web. SLM already has relevant cached/recalled context.\n"
-            "READ THEM FIRST. If they answer the question, skip the web call. If they\n"
-            "contradict what you'd find on the web, surface the contradiction. Do not\n"
-            "ignore them.\n\n"
-            f"{combined}\n"
-            "</system-reminder>\n"
-        )
+        sys.stdout.write(json.dumps(_answer(payload, query, "\n\n".join(sections))))
     except Exception:  # noqa: BLE001 — fail-open contract
         pass
     return 0

@@ -75,7 +75,7 @@ def test_enqueue_emits_memory_observed():
         "superlocalmemory.core.engine_ingestion.build_engine_ingestion_command"
     ) as build:
         auto.return_value.evaluate.return_value = SimpleNamespace(
-            capture=True, category="decision", confidence=0.75, reason="matched"
+            capture=True, category="decision", confidence=0.75, reason="matched", text=""
         )
         build.return_value.submit.return_value = SimpleNamespace(
             operation_id="op-1", fact_ids=("fact-1",), state=SimpleNamespace(value="queryable")
@@ -98,7 +98,7 @@ def test_enqueue_duplicate_does_not_emit():
         "superlocalmemory.core.engine_ingestion.build_engine_ingestion_command"
     ) as build:
         auto.return_value.evaluate.return_value = SimpleNamespace(
-            capture=True, category="decision", confidence=0.75, reason="matched"
+            capture=True, category="decision", confidence=0.75, reason="matched", text=""
         )
         build.return_value.submit.return_value = SimpleNamespace(
             operation_id="op-1", fact_ids=("fact-1",), state=SimpleNamespace(value="queryable")
@@ -118,7 +118,7 @@ def _flush_with_decision(capture: bool) -> list[tuple[str, dict | None]]:
     buf.set_engine(SimpleNamespace(_config=SimpleNamespace(scope=None), _profile_id="default"))
     emitted: list[tuple[str, dict | None]] = []
 
-    decision = mock.MagicMock()
+    decision = mock.MagicMock(text="")
     decision.capture = capture
     decision.category = "note"
     decision.reason = "test reason"

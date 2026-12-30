@@ -124,15 +124,20 @@ if (existsSync(SRC_COMMANDS)) {
     version: 1,
     hooks: {
       sessionStart: [
-        { type: 'command', bash: 'slm hook mandate 2>/dev/null || true', timeoutSec: 5 },
-        { type: 'command', bash: 'slm hook start 2>/dev/null || true', timeoutSec: 15 },
+        // Copilot reads only JSON here: plain text is dropped without an error.
+        { type: 'command', bash: 'SLM_CLIENT=copilot slm hook open 2>/dev/null || true', timeoutSec: 15 },
       ],
       sessionEnd: [
         { type: 'command', bash: 'slm hook stop 2>/dev/null || true', timeoutSec: 10 },
-        { type: 'command', bash: 'slm hook stop_outcome 2>/dev/null || true', timeoutSec: 10 },
+        { type: 'command', bash: 'SLM_CLIENT=copilot slm hook stop_outcome 2>/dev/null || true', timeoutSec: 10 },
       ],
       userPromptSubmitted: [
-        { type: 'command', bash: 'slm hook topic_shift 2>/dev/null || true', timeoutSec: 3 },
+        // Copilot takes no text back on a message, so this only notes it for the next session.
+        { type: 'command', bash: 'SLM_CLIENT=copilot slm hook note 2>/dev/null || true', timeoutSec: 3 },
+      ],
+      // PascalCase selects the Claude-compatible payload and reply.
+      PreToolUse: [
+        { matcher: 'WebSearch|WebFetch', type: 'command', bash: 'SLM_CLIENT=copilot slm hook before_web 2>/dev/null || true', timeoutSec: 5 },
       ],
       postToolUse: [
         // matcher scopes the checkpoint to file-write tools on Copilot CLI (GA,

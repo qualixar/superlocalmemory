@@ -31,7 +31,7 @@ def test_accepted_item_requires_submit_receipt():
     buf = ObserveBuffer(debounce_sec=60)
     buf.set_engine(_engine())
     decision = SimpleNamespace(
-        capture=True, category="bug", confidence=0.75, reason="bug pattern detected"
+        capture=True, category="bug", confidence=0.75, reason="bug pattern detected", text=""
     )
     receipt = SimpleNamespace(
         operation_id="op-1",

@@ -381,3 +381,49 @@ def test_a_tool_reminder_still_arrives_in_the_middle_of_a_turn(tmp_path):
     _pre_tool(env, "mid")
     text = _injected(_pre_invocation(env, "mid", turn=1, prompt=FIRST))
     assert "ARGS:hook cue" in text and "auto_recall" not in text
+
+
+def test_the_first_message_gets_its_own_memories_as_in_claude_code(tmp_path):
+    stub_slm(tmp_path / "slm-data" / "venv" / "bin" / "slm", "venv")
+    env = _env(tmp_path)
+    data = {"conversationId": "c", "rootConversationId": "c", "invocationNum": 0,
+            "workspacePaths": ["/repo"], "lastUserInput": FIRST}
+    text = _injected(run(["python3", str(ADAPTER), "pre-invocation"], env, stdin=json.dumps(data)))
+    assert text.index("hook mandate") < text.index("hook start") < text.index("hook auto_recall")
+    data.update(conversationId="child", rootConversationId="c")  # a subagent is lite
+    text = _injected(run(["python3", str(ADAPTER), "pre-invocation"], env, stdin=json.dumps(data)))
+    assert "hook start" in text and "auto_recall" not in text
+
+
+def _slm_says(tmp_path, answers):
+    """An slm that answers each hook action with its own JSON."""
+    from tests.test_plugin._plugin_sandbox import write_exe
+
+    cases = "".join(f"*'hook {action}'*) echo '{json.dumps(out)}' ;; " for action, out in answers.items())
+    write_exe(tmp_path / "slm-data" / "venv" / "bin" / "slm",
+              "#!/bin/sh\ncase \"$1\" in --version) echo 'superlocalmemory 9.9.9'; exit 0;; esac\n"
+              f"cat >/dev/null\ncase \"$*\" in {cases} esac\n")
+
+
+def _search(env):
+    r = run(["python3", str(ADAPTER), "pre-tool"], env, stdin=json.dumps(
+        {"conversationId": "w", "toolCall": {"name": "search_web", "args": {"Query": "release steps"}}}))
+    return json.loads(r.stdout)
+
+
+def test_a_search_memory_can_answer_is_returned_with_the_memories(tmp_path):
+    """Text parked for the next step arrives after the search has already run."""
+    _slm_says(tmp_path, {"before_web": {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": "Read these memories first"}}})
+    assert _search(_env(tmp_path)) == {"decision": "deny", "reason": "Read these memories first"}
+
+
+def test_a_search_memory_does_not_stop_runs_and_its_note_follows(tmp_path):
+    _slm_says(tmp_path, {"before_web": {"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "additionalContext": "a memory beside the result"}}})
+    env = _env(tmp_path)
+    assert _search(env) == {"decision": "allow"}
+    data = {"conversationId": "w", "invocationNum": 2, "workspacePaths": ["/repo"], "lastUserInput": FIRST}
+    text = _injected(run(["python3", str(ADAPTER), "pre-invocation"], env, stdin=json.dumps(data)))
+    assert "a memory beside the result" in text

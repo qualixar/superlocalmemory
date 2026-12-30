@@ -204,7 +204,7 @@ def test_observe_hands_over_redacted_text(monkeypatch) -> None:
     monkeypatch.setattr(
         "superlocalmemory.hooks.auto_capture.AutoCapture.evaluate",
         lambda self, content: MagicMock(
-            capture=True, category="decision", confidence=0.9, reason="",
+            capture=True, category="decision", confidence=0.9, reason="", text=content,
         ),
     )
     engine = MagicMock()

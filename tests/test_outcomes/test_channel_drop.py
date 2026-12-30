@@ -181,7 +181,7 @@ def _session_init_with(monkeypatch, *, channel, stored):
     monkeypatch.setattr(session_start, "_jev_ordered", lambda e, q, rel: rel)
     monkeypatch.setattr(session_start, "_priority_facts", lambda *a: ([], [], []))
     monkeypatch.setattr(session_start, "_deliver_session",
-                        lambda *a: (("ctx", []), stored if a[-1] is begun else True))
+                        lambda *a, **k: (("ctx", []), stored if a[-1] is begun else True))
     monkeypatch.setattr(session_start, "_envelope", lambda *a, **k: {"ok": True})
     import superlocalmemory.mcp.tools_mesh as mesh
     monkeypatch.setattr(mesh, "bind_local_project", lambda p: None)

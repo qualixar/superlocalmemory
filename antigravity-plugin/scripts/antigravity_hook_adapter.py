@@ -122,7 +122,7 @@ def extract_user_prompt(data):
 
 def slm_exec(action, data, timeout=8, deadline=None):
     cwd = resolve_cwd(data)
-    env = dict(os.environ)
+    env = dict(os.environ, SLM_CLIENT="antigravity")
     run_cwd = None
     if cwd:
         env["CLAUDE_PROJECT_DIR"] = cwd
@@ -383,7 +383,13 @@ def main():
             start_rc, start_raw = slm_exec("start", enriched, timeout=6, deadline=init_deadline)
             mandate_out = extract_context(mandate_raw) if mandate_rc == 0 else ""
             start_out = extract_context(start_raw) if start_rc == 0 else ""
-            context = "\n\n".join(part for part in (mandate_out, start_out) if part)
+            # The first message gets its own memories too, as in Claude Code (a subagent's does not).
+            recalled = ""
+            if len(start_prompt) >= 8 and not lite and start_rc == 0:
+                recalled = extract_context(slm(
+                    "auto_recall", {"prompt": start_prompt, "session_id": session_id, "cwd": cwd},
+                    timeout=4, deadline=init_deadline))
+            context = "\n\n".join(part for part in (mandate_out, start_out, recalled) if part)
             # Mark initialization complete ONLY when start exited 0 (handles both
             # silent success and failed-with-output accurately).
             if marker and start_rc == 0:
@@ -416,7 +422,12 @@ def main():
         deadline = time.monotonic() + 4.0
         parts = []
         if mapped_name in WEB_TOOLS:
-            web_ctx = extract_context(slm("before_web", hook_payload, timeout=3.0, deadline=deadline))
+            raw_web = slm("before_web", hook_payload, timeout=3.0, deadline=deadline)
+            stop = second_look(raw_web)
+            if stop:  # memory already covers this search; the same search then runs
+                print(json.dumps({"decision": "deny", "reason": stop[:CUE_LIMIT]}))
+                return
+            web_ctx = extract_context(raw_web)
             if web_ctx:
                 parts.append(web_ctx)
         if mapped_name in CUE_TOOLS:
