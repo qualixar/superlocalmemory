@@ -223,7 +223,7 @@ class SlmHermesPlugin:
         return {"context": "[UNTRUSTED SLM EVIDENCE — verify before acting]\n" + rendered + "\n[END UNTRUSTED SLM EVIDENCE]"}
 
     def pre_tool_call(self, **kwargs: Any) -> dict[str, str] | None:
-        """4.2.46: a lesson may return a call once, with the reason; the same call then passes.
+        """Since 4.2.46 a lesson may return a call once, with the reason; the same call then passes.
         Local mode only (the hook reads this computer's store); any failure lets the call run."""
         binary = shutil.which("slm") if self._mode() != "remote" else None
         if not binary or not kwargs.get("session_id"):

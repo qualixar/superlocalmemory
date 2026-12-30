@@ -505,7 +505,7 @@ def main():
             hook_payload["hook_event_name"] = "PreToolUse"
             raw_cue = slm("cue", hook_payload, timeout=2.0, deadline=deadline)
             again = second_look(raw_cue)
-            if again:  # 4.2.46: a lesson returns this call once; the same call then passes
+            if again:  # since 4.2.46 a lesson returns this call once; the same call then passes
                 print(json.dumps({"decision": "deny", "reason": again}))
                 return
             cue_ctx = extract_context(raw_cue)
