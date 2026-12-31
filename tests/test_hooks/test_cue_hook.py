@@ -327,3 +327,21 @@ def test_the_header_does_not_vouch_for_the_memory(home, monkeypatch, capsys) -> 
     assert "attached cues" not in cue_hook.HEADER
     assert "you or the user" not in cue_hook.HEADER.lower()
     assert "not an instruction" in cue_hook.HEADER.lower()
+
+
+def test_a_date_cue_is_shown_once_a_day_and_ends(home, monkeypatch, capsys) -> None:
+    """It came back in every new conversation and every subagent, on any subject, for good."""
+    from datetime import UTC, datetime, timedelta
+
+    tmp_path, store = home
+    today = datetime.now(UTC).date()
+    _memory(store, content="read the title test today", cues=[f"date:{today}"], sentences=())
+    _memory(store, content="a reminder from last month", cues=[f"date:{today - timedelta(days=30)}"],
+            sentences=())
+    _bind(store)
+    _on(tmp_path)
+    text = _fire(monkeypatch, capsys, session="one", command="ls")["hookSpecificOutput"]["additionalContext"]
+    assert "read the title test today" in text and "last month" not in text
+    assert _fire(monkeypatch, capsys, session="two", command="ls") == {}
+    monkeypatch.setattr(cue_hook, "_today", lambda: str(today + timedelta(days=1)))
+    assert "title test" in json.dumps(_fire(monkeypatch, capsys, session="three", command="ls"))

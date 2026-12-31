@@ -64,7 +64,7 @@ makes sure the environment exists. `checkpoint` records files you edit. `post_to
 and `stop_outcome` notice which recalled memories were actually used and settle each
 outcome. `user_prompt_rehash` treats the same question asked again within a minute as a sign
 the last answer missed, and `topic_shift` reminds the agent to recall when you change subject.
-`before_web` runs a recall before a web search or fetch. `stop` saves a session summary.
+`before_web` runs a recall before a web search or fetch; a search that memories cover is returned once with them. `stop` saves a session summary.
 Everything a hook saves goes through the same save step as a typed memory, and the hook
 spool screens what a tool printed, so with `trust.secret_screen` on a credential in a tool's
 output or a saved summary is stored as a `[REDACTED:TYPE:LAST4]` placeholder; the hooks'

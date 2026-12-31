@@ -409,6 +409,21 @@ def _check_polarity(fact: str, source: str) -> list[str]:
     return reasons
 
 
+def is_labelled_sentence(fact: str, source: str) -> bool:
+    """Whether *fact* is a sentence SLM itself copied out of *source* with its speaker.
+
+    ``coverage_facts`` stores an uncovered sentence as ``[Name]: sentence``. The label
+    is not in the source text, so the check read it as an invented name and withheld a
+    word-for-word quote (#366). Only the whole sentence under its own speaker counts:
+    another speaker, a changed word, or a fragment ("approval was given" out of "no
+    approval was given") still goes through every check.
+    """
+    from superlocalmemory.encoding.coverage_facts import source_segments
+
+    text = fact.strip()
+    return text.startswith("[") and text in source_segments(source)
+
+
 def check_fact_against_source(
     fact_text: str, source_text: str, *, reference_date: str | None = None
 ) -> FidelityReport:
@@ -422,7 +437,7 @@ def check_fact_against_source(
     dated_source = _best_sentence(fact, source) or source
     from superlocalmemory.core.source_excerpt import is_source_excerpt
 
-    if is_source_excerpt(fact, source):
+    if is_source_excerpt(fact, source) or is_labelled_sentence(fact, source):
         return FidelityReport(ok=True)
     reasons = _check_dates(fact, dated_source, reference_date) + _check_numbers(fact, source)
     normalized_source = "\n".join(normalized_spans(source))

@@ -42,14 +42,18 @@ from urllib.parse import urljoin
 
 import httpx
 
+from superlocalmemory.core.media_limits import (  # noqa: F401 - re-exported
+    MAX_REMOTE_BASE64_BYTES,
+    base64_decoded_size,
+    too_large_for_remote,
+)
+
 logger = logging.getLogger(__name__)
 
 MAX_BYTES = 25 * 1024 * 1024
 #: The most a document link may deliver, and how long that fetch may take.
 MAX_DOCUMENT_BYTES = 100 * 1024 * 1024
 DOCUMENT_TIMEOUT_S = 120.0
-#: The most pasted (base64) data a remote app may send, measured after decoding.
-MAX_REMOTE_BASE64_BYTES = 512 * 1024
 TIMEOUT_S = 10.0
 MAX_REDIRECTS = 3
 HOSTS_ENV = "SLM_MEDIA_URL_HOSTS"
@@ -321,13 +325,3 @@ def fetch_media_to_file(
                  resolver or _system_resolver, clock() + timeout_s, clock, max_bytes,
                  noun=noun, accept="application/pdf, */*;q=0.1")
     return _run(link, plan, write, transport)
-
-
-def base64_decoded_size(data: str) -> int:
-    """How many bytes ``data`` (base64 text) decodes to, without decoding it."""
-    text = data.rstrip("=")
-    return len(text) * 3 // 4
-
-
-def too_large_for_remote(data: str | None) -> bool:
-    return bool(data) and base64_decoded_size(data) > MAX_REMOTE_BASE64_BYTES

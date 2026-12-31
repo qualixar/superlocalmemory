@@ -127,23 +127,24 @@ class TestItRefusesRatherThanAnswerShort:
         assert CozoAdjacencySource(Bare()).edges("default") is None
 
 
-class TestTheChannelUsesItWhenItIsThere:
+class TestWhichStoreTheChannelReads:
     """The wiring, not just the adapter."""
 
-    def test_the_channel_reads_the_projection_and_records_the_source(
+    def test_the_channel_reads_the_store_even_when_the_projection_is_there(
         self, monkeypatch,
     ) -> None:
+        """Until 4.2.46 the projection was read first. It answers only whole: on a
+        944k-link store that took 2.2 s and 712 MB, against 0.55 s and 26 MB for
+        the same links in pages from the store it copies. It is now the second
+        chance (test_the_graph_is_built_from_a_stream_of_links.py)."""
         from superlocalmemory.graph import cozo_adjacency
         from superlocalmemory.retrieval import entity_channel as channel_module
-
-        seen: dict[str, object] = {}
 
         class _Source:
             name = "cozo"
 
             def edges(self, profile_id, *, include_global=False, include_shared=False):
-                seen["profile_id"] = profile_id
-                return [("fact-a", "fact-b", 0.75)]
+                raise AssertionError("read the whole projection")
 
         monkeypatch.setattr(cozo_adjacency, "adjacency_source", lambda: _Source())
 
@@ -151,12 +152,8 @@ class TestTheChannelUsesItWhenItIsThere:
         ch = channel_module.EntityGraphChannel(db)
         ch._ensure_adjacency("default")
 
-        assert seen["profile_id"] == "default"
-        assert ch._adjacency_source_name == "cozo"
-        assert db.edge_queries == [], (
-            "the channel fetched edges from SQLite anyway; the projection read "
-            "was wasted work on top of the read it was meant to replace"
-        )
+        assert ch._adjacency_source_name == "sqlite"
+        assert len(db.edge_queries) == 1
 
     def test_the_channel_falls_back_to_sqlite_when_the_source_declines(
         self, monkeypatch,

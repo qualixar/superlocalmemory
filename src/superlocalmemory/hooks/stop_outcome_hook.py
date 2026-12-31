@@ -27,6 +27,7 @@ takes ``outcome_id=`` as its only keyword argument.
 
 from __future__ import annotations
 
+import os
 import sys
 import time
 
@@ -58,6 +59,10 @@ def settle(payload: dict, started: float | None = None) -> str:
         return "no_session"
 
     from superlocalmemory.hooks import event_delivery as ed
+    from superlocalmemory.hooks import handoff
+
+    # Every app's Stop ends here, so the next session in any of them can open with it.
+    handoff.note_stop(payload, os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
 
     profile_id = ed.active_profile()
     # The overlap goes first: the finalize is queued behind every signal of the turn.

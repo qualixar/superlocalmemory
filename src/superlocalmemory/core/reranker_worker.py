@@ -43,6 +43,11 @@ os.environ["TORCH_DEVICE"] = "cpu"
 # V3.3.17: Disable CoreML EP for ONNX Runtime. CoreML compiles execution
 # plans that consume 3-5GB on ARM64 Mac. CPU EP is ~500MB and fast enough.
 os.environ["ORT_DISABLE_COREML"] = "1"
+# The library puts this model on Apple's GPU; without this it costs a 1 GiB block.
+from superlocalmemory.core.mps_memory import ask_for_exact_blocks  # noqa: E402
+
+ask_for_exact_blocks(os.environ)
+
 
 def _exit_now(*_args) -> None:
     """SIGTERM: leave at once. ``sys.exit`` would wait for every non-daemon thread

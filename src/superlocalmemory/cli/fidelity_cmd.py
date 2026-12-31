@@ -7,6 +7,7 @@
     slm db fidelity [--profile P] [--limit N] [--json]
     slm db fidelity --withhold FACT_ID     (with SLM stopped)
     slm db fidelity --release FACT_ID      (with SLM stopped)
+    slm db fidelity --release-quotes       (with SLM stopped)
 
 The listing is read-only and safe while the daemon runs. It shows two groups:
 
@@ -24,6 +25,10 @@ The listing is read-only and safe while the daemon runs. It shows two groups:
 
 ``--release`` puts a withheld fact back into answers when you judge it correct.
 It is recorded, so the same fact is not withheld again.
+
+``--release-quotes`` does that for every withheld fact that is a whole sentence of its
+memory with the speaker's name in front (``[Assistant]: ...``). Versions before 4.2.47
+withheld those by mistake (#366).
 """
 
 from __future__ import annotations
@@ -36,7 +41,10 @@ from pathlib import Path
 from typing import Any
 
 from superlocalmemory.core.source_fidelity_guard import REASON_PREFIX, RELEASED_PREFIX
-from superlocalmemory.encoding.source_fidelity import check_fact_against_source
+from superlocalmemory.encoding.source_fidelity import (
+    check_fact_against_source,
+    is_labelled_sentence,
+)
 
 
 def register_db_fidelity_parser(db_sub: Any) -> None:
@@ -49,6 +57,9 @@ def register_db_fidelity_parser(db_sub: Any) -> None:
     p.add_argument("--limit", type=int, default=50, help="Rows to show per group")
     p.add_argument("--release", default="", metavar="FACT_ID",
                    help="Put a withheld fact back into answers (SLM must be stopped)")
+    p.add_argument("--release-quotes", action="store_true",
+                   help="Put back every withheld fact that is an exact, labelled sentence of its "
+                        "memory (SLM must be stopped)")
     p.add_argument("--withhold", default="", metavar="FACT_ID",
                    help="Take a listed fact out of answers, undoably (SLM must be stopped)")
     p.add_argument("--json", action="store_true", help="machine-readable output")
@@ -187,13 +198,51 @@ def _release(db_path: str, fact_id: str) -> tuple[bool, str]:
         if not rows:
             return False, f"{fact_id} was not withheld by the source check; nothing to release."
         with conn:
-            conn.execute("UPDATE atomic_facts SET quarantined = 0 WHERE fact_id = ?", (fact_id,))
-            for lineage_id, reason in rows:
-                conn.execute(
-                    "UPDATE derivation_lineage SET unresolved_reason = ? WHERE lineage_id = ?",
-                    (RELEASED_PREFIX + reason[len(REASON_PREFIX):], lineage_id),
-                )
+            _put_back(conn, fact_id, rows)
         return True, f"{fact_id} is back in answers. The release is recorded."
+    finally:
+        conn.close()
+
+
+def _put_back(conn: sqlite3.Connection, fact_id: str, rows: list) -> None:
+    """Un-withhold one fact and record it. The caller owns the transaction."""
+    conn.execute("UPDATE atomic_facts SET quarantined = 0 WHERE fact_id = ?", (fact_id,))
+    for lineage_id, reason in rows:
+        conn.execute(
+            "UPDATE derivation_lineage SET unresolved_reason = ? WHERE lineage_id = ?",
+            (RELEASED_PREFIX + reason[len(REASON_PREFIX):], lineage_id),
+        )
+
+
+def _release_quotes(db_path: str, profile: str = "") -> tuple[bool, str]:
+    """Release every withheld fact that is a labelled sentence of its own memory."""
+    if _daemon_running():
+        return False, _STOP_FIRST
+    from superlocalmemory.encoding.speaker_spans import with_actor
+
+    conn = sqlite3.connect(db_path, timeout=30)
+    try:
+        conn.execute("PRAGMA busy_timeout=30000")
+        withheld: dict[str, list] = {}
+        for fact_id, lineage_id, reason in conn.execute(
+                "SELECT l.object_id, l.lineage_id, l.unresolved_reason FROM derivation_lineage l "
+                "JOIN atomic_facts f ON f.fact_id = l.object_id WHERE l.object_type = 'fact' "
+                "AND l.unresolved_reason LIKE ? AND COALESCE(f.quarantined, 0) = 1 "
+                "AND (? = '' OR f.profile_id = ?)", (REASON_PREFIX + "%", profile, profile)):
+            withheld.setdefault(fact_id, []).append((lineage_id, reason))
+        done = 0
+        with conn:
+            for fact_id, rows in withheld.items():
+                row = conn.execute(
+                    "SELECT f.content, m.content, m.speaker, m.role FROM atomic_facts f "
+                    "JOIN memories m ON m.memory_id = f.memory_id WHERE f.fact_id = ?",
+                    (fact_id,)).fetchone()
+                if row and is_labelled_sentence(
+                        row[0] or "", with_actor(row[1] or "", row[2] or "", row[3] or "user")):
+                    _put_back(conn, fact_id, rows)
+                    done += 1
+        return True, (f"{done} of {len(withheld)} withheld facts are exact quotes and are back in "
+                      "answers. Search by meaning finds them as SLM indexes them in the background.")
     finally:
         conn.close()
 
@@ -225,6 +274,10 @@ def cmd_db_fidelity(args: Namespace) -> int:
             return 0 if ok else 1
 
     profile = str(getattr(args, "profile", "") or "").strip()
+    if getattr(args, "release_quotes", False):
+        ok, message = _release_quotes(db_path, profile)
+        print(json.dumps({"ok": ok, "message": message}) if as_json else f"[slm] {message}")
+        return 0 if ok else 1
     limit = max(1, int(getattr(args, "limit", 50) or 50))
     if not Path(db_path).exists():
         print(json.dumps({"ok": True, "withheld": {"total": 0, "facts": []},

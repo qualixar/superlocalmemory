@@ -231,7 +231,7 @@ def extract_user_prompt(data):
 
 def slm_exec(action, data, timeout=8, deadline=None):
     cwd = resolve_cwd(data)
-    env = dict(os.environ)
+    env = dict(os.environ, SLM_CLIENT="antigravity")
     run_cwd = None
     if cwd:
         env["CLAUDE_PROJECT_DIR"] = cwd
@@ -350,6 +350,32 @@ def is_subagent(data, cwd, current_marker):
     return recent_full_start(cwd, current_marker)
 
 
+def starts_a_turn(data, marker, prompt):
+    """True once per message from the person, not once per model step.
+
+    Antigravity runs PreInvocation before EVERY model call and repeats the message
+    (lastUserInput) each time; invocationNum is 0 only on the first call of a turn.
+    Recalling on each one searched and injected again after every tool result. A host
+    that sends no invocationNum is answered once per different message."""
+    inv = data.get("invocationNum")
+    if isinstance(inv, int) and not isinstance(inv, bool):
+        return inv == 0
+    if marker is None:
+        return True
+    seen = marker.with_name(marker.name + ".turn")
+    digest = hashlib.sha256(prompt.encode("utf-8", "replace")).hexdigest()
+    try:
+        if seen.read_text(encoding="utf-8") == digest:
+            return False
+    except (OSError, UnicodeError):
+        pass
+    try:
+        seen.write_text(digest, encoding="utf-8")
+    except OSError:
+        pass
+    return True
+
+
 def already_past_first_turn(data):
     """True when this conversation already has prior turns (prevents duplicate init)."""
     inv = data.get("invocationNum")
@@ -437,7 +463,7 @@ def main():
             parked = take_cue(marker)
             recalled = ""
             prompt = extract_user_prompt(data)
-            if len(prompt) >= 8:
+            if len(prompt) >= 8 and starts_a_turn(data, marker, prompt):
                 recalled = extract_context(
                     slm("auto_recall", {"prompt": prompt, "session_id": session_id, "cwd": cwd}, timeout=4)
                 )
@@ -466,11 +492,18 @@ def main():
             start_rc, start_raw = slm_exec("start", enriched, timeout=6, deadline=init_deadline)
             mandate_out = extract_context(mandate_raw) if mandate_rc == 0 else ""
             start_out = extract_context(start_raw) if start_rc == 0 else ""
-            context = "\\n\\n".join(part for part in (mandate_out, start_out) if part)
+            # The first message gets its own memories too, as in Claude Code (a subagent's does not).
+            recalled = ""
+            if len(start_prompt) >= 8 and not lite and start_rc == 0:
+                recalled = extract_context(slm(
+                    "auto_recall", {"prompt": start_prompt, "session_id": session_id, "cwd": cwd},
+                    timeout=4, deadline=init_deadline))
+            context = "\\n\\n".join(part for part in (mandate_out, start_out, recalled) if part)
             # Mark initialization complete ONLY when start exited 0 (handles both
             # silent success and failed-with-output accurately).
             if marker and start_rc == 0:
                 write_marker(marker, cwd, full=not lite)
+                starts_a_turn(data, marker, start_prompt)  # this message is answered
         finally:
             if claim is not None:
                 try:
@@ -498,14 +531,19 @@ def main():
         deadline = time.monotonic() + 4.0
         parts = []
         if mapped_name in WEB_TOOLS:
-            web_ctx = extract_context(slm("before_web", hook_payload, timeout=3.0, deadline=deadline))
+            raw_web = slm("before_web", hook_payload, timeout=3.0, deadline=deadline)
+            stop = second_look(raw_web)
+            if stop:  # memory already covers this search; the same search then runs
+                print(json.dumps({"decision": "deny", "reason": stop[:CUE_LIMIT]}))
+                return
+            web_ctx = extract_context(raw_web)
             if web_ctx:
                 parts.append(web_ctx)
         if mapped_name in CUE_TOOLS:
             hook_payload["hook_event_name"] = "PreToolUse"
             raw_cue = slm("cue", hook_payload, timeout=2.0, deadline=deadline)
             again = second_look(raw_cue)
-            if again:  # 4.2.46: a lesson returns this call once; the same call then passes
+            if again:  # since 4.2.46 a lesson returns this call once; the same call then passes
                 print(json.dumps({"decision": "deny", "reason": again}))
                 return
             cue_ctx = extract_context(raw_cue)

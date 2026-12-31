@@ -307,16 +307,21 @@ class EntityCompiler:
     # -- Mode B/C: LLM --
 
     def _compile_with_llm(self, entity_name: str, facts: list) -> str | None:
-        """Mode B: the configured Ollama. Mode C: the configured provider.
+        """Mode B: the local model (core/mode_b_provider). Mode C: the configured provider.
 
         Mode C used to reuse the Ollama path, which posted the facts to
         ``{cloud api_base}/api/generate``. Both paths send through the
         outbound gate, so a host other than this machine never receives a
         credential.
         """
+        from superlocalmemory.core import mode_b_provider
+
         if self._mode == "c":
             return self._compile_mode_c(entity_name, facts)
-        return self._compile_mode_b(entity_name, facts)
+        route = mode_b_provider.summary_route(self._config)
+        if route == mode_b_provider.CONFIGURED:
+            return self._compile_mode_c(entity_name, facts)
+        return self._compile_mode_b(entity_name, facts) if route == mode_b_provider.OLLAMA else None
 
     def _compile_mode_c(self, entity_name: str, facts: list) -> str | None:
         """Summarize via the configured cloud provider. None on failure."""

@@ -65,7 +65,7 @@ ROLES = {
 }
 _MAX_TEXT = 8_000
 # Stamped by scripts/build-hermes-plugin.mjs from pyproject.toml at build time.
-_RELEASE_SLM_VERSION = (4, 2, 46)
+_RELEASE_SLM_VERSION = (4, 2, 47)
 _SECRET_PATTERNS = (
     re.compile(r"\bsk-[A-Za-z0-9_-]{12,}\b"),
     re.compile(r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
@@ -223,7 +223,7 @@ class SlmHermesPlugin:
         return {"context": "[UNTRUSTED SLM EVIDENCE — verify before acting]\n" + rendered + "\n[END UNTRUSTED SLM EVIDENCE]"}
 
     def pre_tool_call(self, **kwargs: Any) -> dict[str, str] | None:
-        """4.2.46: a lesson may return a call once, with the reason; the same call then passes.
+        """Since 4.2.46 a lesson may return a call once, with the reason; the same call then passes.
         Local mode only (the hook reads this computer's store); any failure lets the call run."""
         binary = shutil.which("slm") if self._mode() != "remote" else None
         if not binary or not kwargs.get("session_id"):
@@ -231,9 +231,12 @@ class SlmHermesPlugin:
         event = {"hook_event_name": "PreToolUse", "tool_name": str(kwargs.get("tool_name") or ""),
                  "tool_input": kwargs.get("args") if isinstance(kwargs.get("args"), dict) else {},
                  "session_id": str(kwargs["session_id"]), "cwd": os.getcwd()}
+        # Since 4.2.47 a web search that memory can answer is returned once, with the memories.
+        web = "search" in event["tool_name"].lower() and "web" in event["tool_name"].lower()
+        action, limit = ("before_web", 5) if web else ("cue", 2)
         try:
-            done = subprocess.run([binary, "hook", "cue"], input=json.dumps(event, default=str), text=True,
-                                  capture_output=True, timeout=2, check=False)
+            done = subprocess.run([binary, "hook", action], input=json.dumps(event, default=str), text=True,
+                                  capture_output=True, timeout=limit, check=False)
             said = json.loads(done.stdout or "{}").get("hookSpecificOutput") or {}
         except (OSError, ValueError, AttributeError, subprocess.TimeoutExpired):
             return None

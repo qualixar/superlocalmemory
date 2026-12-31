@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Union
 if TYPE_CHECKING:
     from superlocalmemory.storage.database import DatabaseManager
 
+from superlocalmemory.core import mode_b_provider
 from superlocalmemory.summaries.base import clean_llm_summary
 from superlocalmemory.summaries.non_answer import MIN_USEFUL_CHARS, is_non_answer
 
@@ -679,8 +680,14 @@ def _generate_summary(
     generated_by = "extractive"
 
     if mode == "b":
-        result = _vet(_summarize_with_ollama(entity_name, facts, config), "Ollama")
+        route = mode_b_provider.summary_route(config)
+        if route == mode_b_provider.OLLAMA:
+            result = _vet(_summarize_with_ollama(entity_name, facts, config), "Ollama")
+        elif route == mode_b_provider.CONFIGURED:
+            result = _vet(_summarize_with_cloud_llm(entity_name, facts, config), "Local LLM")
         if result:
+            # The table allows extractive, ollama, cloud and migrated: "ollama"
+            # is the stored word for any model on this computer.
             generated_by = "ollama"
     elif mode == "c":
         # The configured provider only: no Ollama-format fallback to the cloud host.
@@ -764,7 +771,7 @@ def _summarize_with_cloud_llm(
     facts: list,
     config: object | None = None,
 ) -> str | None:
-    """Mode C: Summarize using the user's configured cloud LLM provider."""
+    """Summarize with the configured provider: Mode C, or a local one in Mode B."""
     if not config or not hasattr(config, 'llm'):
         return None
 
@@ -795,7 +802,7 @@ def _summarize_with_cloud_llm(
         text = response.strip() if response else None
         return text if text and len(text) > 50 else None
     except Exception as exc:
-        logger.warning("Cloud LLM summarization failed: %s", exc)
+        logger.warning("Configured LLM summarization failed: %s", exc)
         return None
 
 

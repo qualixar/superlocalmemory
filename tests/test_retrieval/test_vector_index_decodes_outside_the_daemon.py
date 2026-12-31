@@ -10,7 +10,9 @@ it (retrieval/vector_index_build.py). The child must build the same index.
 from __future__ import annotations
 
 import json
+import mmap
 import sqlite3
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,6 +76,7 @@ def test_the_daemon_index_never_decodes_on_this_interpreter(db, monkeypatch) -> 
 def test_a_child_that_cannot_run_falls_back_to_building_in_place(db, monkeypatch) -> None:
     from superlocalmemory.retrieval import vector_index_build as vib
 
+    monkeypatch.setattr(vib, "child_file", None)
     monkeypatch.setattr(vib, "child_arrays", None)
     index = cvi.CanonicalVectorIndex(db, DIM)
     index.build_in_child = True
@@ -95,3 +98,53 @@ def test_daemon_start_turns_it_on(monkeypatch) -> None:
     if thread is not None:
         thread.join(timeout=30)
     assert index.build_in_child is True
+
+
+def _change(db, sql: str, *params) -> None:
+    with db.raw_connection() as conn:
+        conn.execute(sql, params)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows cannot delete a mapped file")
+class TestTheMatrixIsAMappedFile:
+    def _index(self, db):
+        index = cvi.CanonicalVectorIndex(db, DIM)
+        index.build_in_child = True
+        return index
+
+    def test_it_is_mapped_and_its_name_is_gone(self, db) -> None:
+        part = _part(self._index(db))
+        owner = part.matrix
+        while isinstance(getattr(owner, "base", None), np.ndarray):
+            owner = owner.base
+        assert isinstance(owner.base, mmap.mmap)
+        assert not list(Path(db.db_path).parent.glob(".slm-vector-index-*"))
+
+    def test_saves_changes_and_erasures_match_the_in_place_index(self, db) -> None:
+        """More new memories than spare rows, so growth past the file is covered too."""
+        here, there = cvi.CanonicalVectorIndex(db, DIM), self._index(db)
+        rng = np.random.default_rng(3)
+        for index in (here, there):
+            _part(index)
+        for i in range(90):
+            _change(db, "INSERT INTO atomic_facts (fact_id, memory_id, profile_id, content, embedding, "
+                        "archive_status) VALUES (?, 'm', 'default', 'n', ?, 'live')",
+                    f"n{i:02d}", rng.normal(size=DIM).astype(np.float32).tobytes())
+        _change(db, "UPDATE atomic_facts SET embedding = ? WHERE fact_id = 'f03'",
+                np.ones(DIM, np.float32).tobytes())
+        _change(db, "DELETE FROM atomic_facts WHERE fact_id IN ('f05', 'n11')")
+        a, b = _part(here), _part(there)
+        assert a.ids == b.ids and a.row_of == b.row_of and a.count == b.count == 136
+        assert np.array_equal(a.matrix[: a.size], b.matrix[: b.size])
+        for _ in range(5):
+            q = rng.normal(size=DIM)
+            assert here.search(q, 20, "default") == there.search(q, 20, "default")
+
+    def test_a_leftover_of_a_killed_daemon_is_removed(self, db) -> None:
+        stale = Path(db.db_path).parent / ".slm-vector-index-dead"
+        stale.write_bytes(b"x")
+        assert _part(self._index(db)).count == 48
+        assert not stale.exists()
+
+    def test_an_empty_profile_builds_an_empty_index(self, db) -> None:
+        assert _part(self._index(db), "nobody").count == 0

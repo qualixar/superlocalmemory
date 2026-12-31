@@ -110,6 +110,7 @@ They are stored under `rules` in `~/.superlocalmemory/config.json`:
       "capture_bugs": true,
       "capture_preferences": true,
       "capture_session_summary": true,
+      "capture_file_changes": false,
       "min_confidence": 0.5
     }
   }
@@ -123,6 +124,23 @@ settings. The hooks read them too: `on_every_prompt` switches the per-prompt
 recall hooks (Claude Code's UserPromptSubmit and Codex's prompt hook), and
 `capture_session_summary` switches the summary saved when a session ends; each
 is also off while its section's `enabled` is `false`.
+
+What is captured: sentences that decide, fix or prefer something. Questions, pasted text,
+code and an app's own notices are never a reason to save, and of a long message only those
+sentences are kept. `capture_file_changes` adds a memory for every edited file (off).
+
+### The next session
+
+A new session opens with what the last one in the same project was doing: what you asked, how
+the last reply ended, the branch, commits and uncommitted files. Every app with SLM hooks writes
+and reads the same note, and `session_init` returns it to apps without hooks. It is one private
+file per project under `session_state/handoff/`, holding three sessions for at most 30 days, with
+secrets redacted. Any erasure removes it, and `capture_session_summary: false` stops it.
+
+### Before a web search
+
+When memories cover a search, the agent is given them and the search is returned once. The same
+search asked again runs, and a page fetch is never stopped.
 
 A stored `"on_every_prompt": false` from an older release is dropped once, on the
 first read after an upgrade, because older Settings saves wrote it although nothing read it;

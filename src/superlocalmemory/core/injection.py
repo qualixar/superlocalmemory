@@ -459,6 +459,7 @@ def render_context(
     cfg=None,
     wrap: bool = True,
     notes: Sequence[str] = (),
+    handoff: Sequence[str] = (),
     cap_bytes: int | None = None,
     max_dynamic: int | None = None,
     mem_max_chars: int | None = None,
@@ -473,6 +474,9 @@ def render_context(
     changed sources) are shown first under "This project", inside the same
     untrusted-evidence frame and sanitised like memory text.
 
+    ``handoff`` (what the last session in this project was doing) comes before everything
+    and is shown even when there is no memory to go with it.
+
     1. Split core block vs dynamic
     2. Clamp dynamic to (budget - core tokens)
     3. Edge-order the dynamic set
@@ -481,7 +485,9 @@ def render_context(
     """
     # Support gate first, in every mode: only supported memories are injected.
     mems = supported_only(list(mems))
-    if not mems:
+    # Where the last session here stopped stands on its own; the notes only accompany memories.
+    handoff = tuple(h for h in handoff if h and h.strip())
+    if not mems and not handoff:
         return ""
     notes = tuple(n for n in notes if n and n.strip())
 
@@ -491,7 +497,7 @@ def render_context(
     # byte-for-byte (the rendered-string back-compat contract).
     if not _is_legacy():
         mems = filter_injectable(mems)
-        if not mems:
+        if not mems and not handoff:
             return ""
 
     budget = resolve_budget(mode, cfg)
@@ -526,6 +532,10 @@ def render_context(
         return (f" (provenance: {', '.join(fields)})" if fields else "") + label
 
     parts: list[str] = []
+    if handoff:
+        parts.append("## Where the last session here stopped")
+        parts.extend(f"- {sanitize_untrusted_content(h)}" for h in handoff)
+        parts.append("")
     if notes:
         parts.append("## This project")
         parts.extend(f"- {sanitize_untrusted_content(n)}" for n in notes)

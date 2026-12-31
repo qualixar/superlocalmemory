@@ -23,6 +23,7 @@ _CAMEL_TO_SNAKE = {
     "sessionId": "session_id",
     "toolName": "tool_name",
     "toolInput": "tool_input",
+    "toolArgs": "tool_input",
     "toolResponse": "tool_response",
     "transcriptPath": "transcript_path",
     "permissionMode": "permission_mode",

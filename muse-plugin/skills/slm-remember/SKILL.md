@@ -304,9 +304,8 @@ remember(content="Run the schema migration check before pushing",
 Add a cue when the memory is a to-do or a warning tied to a file (`path:`), a
 command (`tool:Bash:git push`), an error you have seen before (`error:database
 is locked`), a repository (`repo:superlocalmemory`) or a date (`date:2026-11-20`,
-from that day on). Pick the narrowest cue that still catches the step: a broad
-one such as `repo:` or an early `date:` brings the memory back in every session,
-which is noise. Do not add cues to ordinary facts, preferences or rules; those are
+once a day for a week). Pick the narrowest cue that still catches the step: a broad
+one such as `repo:` brings the memory back in every session, which is noise. Do not add cues to ordinary facts, preferences or rules; those are
 already loaded or recalled. At most 8 cues, `kind:pattern` each; a malformed one
 is refused before anything is saved. Each memory comes back once per session, and
 only while the user has the `delivery.cues` setting on. CLI: `--cue KIND:PATTERN`
@@ -521,4 +520,4 @@ remember(content="", kind="rule", lesson={
 
 ---
 
-*SuperLocalMemory v4.2.46 · Qualixar · AGPL-3.0-or-later*
+*SuperLocalMemory v4.2.47 · Qualixar · AGPL-3.0-or-later*

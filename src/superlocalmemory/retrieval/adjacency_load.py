@@ -45,78 +45,21 @@ def load_adjacency_from_db(
     and returns them grouped as a slot for the LRU to hold.
     """
     scope_key = (profile_id, bool(include_global), bool(include_shared))
-    adj: dict[str, list[tuple[str, float]]] = defaultdict(list)
-    # The graph projection, when there is one, answers this in 395 ms where
-    # SQLite takes 2,477 ms on the same 208k-edge store (hand-measured, see
-    # graph/cozo_adjacency for the run; no test reproduces it). Since 4.1.25 this
-    # load runs for a first build or a background compaction only
-    # (retrieval/graph_catchup), never per write. It declines global and
-    # shared scope, because it stores one profile per edge and a short answer
-    # here would silently shrink the graph around a candidate. That decline is
-    # correct, not a degradation.
-    #
-    # This is the projection's only reader. Before it, the projection was
-    # maintained by the outbox, held at parity, purged on erasure, and
-    # queried by nothing.
-    triples: list[tuple[str, str, float]] | None = None
-    source_name = "sqlite"
-    try:
-        from superlocalmemory.graph.cozo_adjacency import adjacency_source
-
-        projection = (
-            adjacency_source() if channel._projection_is_caught_up(profile_id) else None
-        )
-        if projection is not None:
-            triples = projection.edges(
-                profile_id,
-                include_global=include_global,
-                include_shared=include_shared,
-            )
-            if triples is not None:
-                source_name = projection.name
-    except Exception:  # noqa: BLE001 -- SQLite answers this unconditionally
-        triples = None
-    if triples is None:
-        try:
-            where, params = _scope_where(
-                profile_id,
-                include_global=include_global,
-                include_shared=include_shared,
-            )
-            rows = channel._db.execute(
-                f"SELECT source_id, target_id, weight FROM graph_edges WHERE {where}",
-                (*params,),
-            )
-        except Exception:
-            rows = []
-        triples = []
-        for r in rows:
-            d = dict(r)
-            triples.append(
-                (d["source_id"], d["target_id"], float(d["weight"])),
-            )
-    channel._adjacency_source_name = source_name
-    for edge_source, edge_target, edge_weight in triples:
-        adj[edge_source].append((edge_target, edge_weight))
-        adj[edge_target].append((edge_source, edge_weight))
-    # Also load entity maps (same staleness lifecycle)
+    # Entity maps first (same staleness lifecycle): they name the visible facts, and
+    # a link is kept only when BOTH its ends are visible. Edge scope alone cannot
+    # authorize an endpoint, and a denied fact must not influence an allowed
+    # candidate through propagation.
     channel._load_entity_maps(
         profile_id,
         include_global=include_global,
         include_shared=include_shared,
     )
-    # Edge scope alone cannot authorize an endpoint.  Prune both endpoints
-    # against the visible fact corpus so denied facts cannot influence an
-    # allowed candidate indirectly through propagation.
-    channel._adj = {
-        node_id: [
-            (neighbor_id, weight)
-            for neighbor_id, weight in neighbors
-            if neighbor_id in channel._visible_fact_ids
-        ]
-        for node_id, neighbors in adj.items()
-        if node_id in channel._visible_fact_ids
-    }
+    node_ids = tuple(sorted(channel._visible_fact_ids))
+    node_index = {fact_id: i for i, fact_id in enumerate(node_ids)}
+    csr, channel._adjacency_source_name = load_links(
+        channel, profile_id, node_index,
+        include_global=include_global, include_shared=include_shared)
+    channel._adj = {}  # the arrays are the graph; no neighbour dictionary is built
     channel._adj_profile = profile_id
     channel._adj_scope_key = scope_key
     channel._adj_edge_count = current_count
@@ -128,19 +71,18 @@ def load_adjacency_from_db(
     # One array-shaped view of the same graph, for the walk to run over.
     # Built here rather than per query because it is derived entirely from
     # the maps above and shares their staleness lifecycle exactly.
-    from superlocalmemory.retrieval.graph_adjacency import snapshot_from_maps
+    from superlocalmemory.retrieval.graph_adjacency import snapshot_from_csr
 
-    channel._snapshot = snapshot_from_maps(
-        channel._adj,
-        channel._entity_to_facts,
-        channel._fact_to_entities,
-        channel._graph_metrics,
-        source=getattr(channel, "_adjacency_source_name", "sqlite"),
-        profile_id=profile_id,
+    channel._snapshot = snapshot_from_csr(
         # Every visible fact is a node, including the ones with no edges
         # yet. Ingestion is queryable-first, so a memory stored a moment ago
         # has entities and no edges, and it must still be reachable.
-        nodes=channel._visible_fact_ids,
+        node_ids, node_index, csr,
+        channel._entity_to_facts,
+        channel._fact_to_entities,
+        channel._graph_metrics,
+        source=channel._adjacency_source_name,
+        profile_id=profile_id,
         # Only a real count. The staleness check above compares this value
         # with ``==``, which a MagicMock tolerates; an ordering comparison
         # does not, and the mock DBs in the test suite reach here.
@@ -153,8 +95,8 @@ def load_adjacency_from_db(
 
     logger.info(
         "Loaded adjacency cache: %d nodes, %d edges, %d entity mappings for profile %s",
-        len(channel._adj),
-        sum(len(v) for v in channel._adj.values()) // 2,
+        int((csr[0][1:] > csr[0][:-1]).sum()),
+        channel._snapshot.edge_count,
         len(channel._entity_to_facts),
         profile_id,
     )
@@ -171,6 +113,54 @@ def load_adjacency_from_db(
         adjacency_source_name=channel._adjacency_source_name,
         snapshot=channel._snapshot,
     )
+
+
+def load_links(
+    channel: Any,
+    profile_id: str,
+    node_index: dict[str, int],
+    *,
+    include_global: bool = False,
+    include_shared: bool = False,
+) -> tuple[Any, str]:
+    """``((indptr, indices, weights), source name)`` for one scope's links.
+
+    SQLite, a page at a time (retrieval/adjacency_edges). Until 4.2.46 the graph
+    projection answered this when it was caught up, because it took 395 ms where
+    reading every row from SQLite took 2,477 ms (208k edges, hand-measured). It
+    can only answer whole, as one JSON document: on a 65k-fact / 944k-link store
+    that was 2.2 s and 712 MB at the peak with 487 MB still held afterwards, every
+    hour. The same links in SQLite pages take 0.55 s and 26 MB (hand-measured on
+    a copy of that store), and SQLite is the store the projection is a copy of.
+    Asking the projection in ranges is no way out: it took 13-61 s.
+
+    The projection is still the second chance when SQLite cannot be read, as long
+    as it has seen every change (it declines global and shared scope itself).
+    """
+    from superlocalmemory.retrieval import adjacency_edges
+
+    try:
+        return adjacency_edges.csr_from_pages(
+            adjacency_edges.edge_pages(channel._db, profile_id, include_global=include_global,
+                                       include_shared=include_shared),
+            node_index), "sqlite"
+    except Exception as exc:  # noqa: BLE001 -- the graph only boosts; recall goes on
+        logger.warning("graph links unreadable in the store (%s)", type(exc).__name__)
+    triples, name = None, "sqlite"
+    try:
+        from superlocalmemory.graph.cozo_adjacency import adjacency_source
+
+        projection = (
+            adjacency_source() if channel._projection_is_caught_up(profile_id) else None
+        )
+        if projection is not None:
+            triples = projection.edges(
+                profile_id, include_global=include_global, include_shared=include_shared)
+            name = projection.name if triples is not None else name
+    except Exception:  # noqa: BLE001 -- no second store: a graph with no links
+        triples = None
+    return adjacency_edges.csr_from_pages([triples or []], node_index), name
+
 
 def projection_is_caught_up(channel: Any, profile_id: str) -> bool:
     """Whether the second graph store has seen every change SQLite has.
@@ -335,4 +325,4 @@ def load_graph_metrics(channel: Any, profile_id: str) -> None:
 
 
 __all__ = ["get_edge_count", "load_adjacency_from_db", "load_entity_maps",
-           "load_graph_metrics", "projection_is_caught_up"]
+           "load_graph_metrics", "load_links", "projection_is_caught_up"]

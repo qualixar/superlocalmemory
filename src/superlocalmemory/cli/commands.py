@@ -5306,6 +5306,7 @@ def cmd_session_context(args: Namespace) -> None:
     v3.4.65: uses shared injection formatter (render_context) for identical
     output across MCP and CLI surfaces. --json flag returns structured JSON.
     """
+    import os
     import sqlite3
 
     from superlocalmemory.core.config import SLMConfig
@@ -5407,7 +5408,14 @@ def cmd_session_context(args: Namespace) -> None:
         # rank); no usable prompt, no dynamic memories.
         fact_mems = _gate_session_facts(db_path, _session_query(args), fact_mems, config)
 
-        if not core_mems and not fact_mems:
+        # 4.2.47: what the last session here was doing. Chosen by place, so it needs no prompt;
+        # a subagent's lite start carries on nothing.
+        from superlocalmemory.hooks.handoff import last_here
+
+        handoff = () if getattr(args, "lite", False) else last_here(
+            _session_folder(args), profile=pid, session_id=os.environ.get("CLAUDE_SESSION_ID", ""))
+
+        if not core_mems and not fact_mems and not handoff:
             return
 
         # V3.3 Soft prompts (auto-learned patterns) — append as high-importance
@@ -5450,8 +5458,9 @@ def cmd_session_context(args: Namespace) -> None:
             # 4.2.42 (B6): the hook block is at most 1500 bytes, 3 relevant memories, each cut
             # at a word boundary to 400 characters.
             return render_context(mems, mode=mode, cfg=cfg_inj, wrap=True,
-                                  notes=() if lite else project_notes,
-                                  cap_bytes=rv.LITE_CAP_BYTES if lite else rv.HOOK_CAP_BYTES,
+                                  notes=() if lite else project_notes, handoff=handoff,
+                                  cap_bytes=rv.LITE_CAP_BYTES if lite else (
+                                      rv.HOOK_CAP_BYTES + (rv.HANDOFF_BYTES if handoff else 0)),
                                   max_dynamic=2 if lite else rv.HOOK_MAX_MEMS,
                                   mem_max_chars=rv.HOOK_MEM_MAX_CHARS)
 
@@ -5589,18 +5598,24 @@ def _stamp_taint(mems: list, db_path: object) -> list:
         return mems
 
 
+def _session_folder(args) -> str:
+    """The folder the session is in."""
+    import os
+
+    return (getattr(args, "project_dir", None) or os.environ.get("CLAUDE_PROJECT_DIR")
+            or os.getcwd())
+
+
 def _session_project_part(args, db_path, pid) -> tuple[object, tuple[str, ...], list]:
     """The workspace, its notes, and this project's memories and last sessions
     for the session start (4.2.30 W3-7c) as ``(role, InjectableMemory)``; empty
     when there is no project or anything fails."""
-    import os
 
     from superlocalmemory.core import session_brief as sb
     from superlocalmemory.core.block_sources import current_filter, keep_sources, source_filter
     from superlocalmemory.storage.memory_write import memory_read
 
-    root = (getattr(args, "project_dir", None) or os.environ.get("CLAUDE_PROJECT_DIR")
-            or os.getcwd())
+    root = _session_folder(args)
     ws = sb.Workspace()
     try:
         ws = sb.read_workspace(root)
@@ -5784,6 +5799,7 @@ def cmd_observe(args: Namespace) -> None:
         from superlocalmemory.core.config import SLMConfig
         from superlocalmemory.core.embeddings import acquire_embedding_lock
         from superlocalmemory.core.engine import MemoryEngine
+        from superlocalmemory.hooks import rules_engine
         from superlocalmemory.hooks.auto_capture import AutoCapture
 
         if not acquire_embedding_lock():
@@ -5804,11 +5820,11 @@ def cmd_observe(args: Namespace) -> None:
                 engine,
                 source_type="cli-observe",
                 trusted_actor_id=local_trusted_actor_id("cli"),
-            ))
+            ), config=rules_engine.load().get_capture_config())
             decision = auto.evaluate(content)
 
             if decision.capture:
-                stored = auto.capture(content, category=decision.category)
+                stored = auto.capture(decision.text or content, category=decision.category)
                 if stored:
                     print(f"Auto-captured: {decision.category} (confidence: {decision.confidence:.2f})")
                 else:

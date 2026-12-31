@@ -174,7 +174,8 @@ def test_repo_and_date_cues() -> None:
     assert not ct.matches(repo, _ev(cwd="/Users/x/work/superlocalmemory-fork"), TODAY)
     assert not ct.matches(repo, _ev(cwd=""), TODAY)
     due = ct.Cue("date", "2026-11-18")
-    assert ct.matches(due, _ev(), date(2026, 11, 18)) and ct.matches(due, _ev(), date(2027, 1, 1))
+    assert ct.matches(due, _ev(), date(2026, 11, 18)) and ct.matches(due, _ev(), date(2026, 11, 24))
+    assert not ct.matches(due, _ev(), date(2026, 11, 25)), "a week, not for good"
     assert not ct.matches(due, _ev(), date(2026, 11, 17))
     assert not ct.matches(ct.Cue("date", "garbage"), _ev(), TODAY)
 
@@ -193,22 +194,22 @@ def test_a_cue_fires_on_the_matching_edit_and_not_on_another(store) -> None:
 def test_each_kind_fires_from_the_store(store) -> None:
     by_cue = {spec: _memory(store, content=f"plan for {spec}", cues=[spec], sentences=())
               for spec in ("tool:Bash:git push", "error:database is locked", "repo:proj",
-                           "date:2026-11-01", "path:a/b.py")}
+                           "date:2026-11-18", "path:a/b.py")}
     _bind(store)
 
     def fired(event):
         return {h.reason for h in _find(store, event)}
 
     push = _ev(tool="Bash", command="git push", cwd="/elsewhere")
-    assert fired(push) == {"tool:Bash:git push", "date:2026-11-01"}
-    assert fired(_ev(tool="Bash", command="ls", cwd="/work/proj")) == {"repo:proj", "date:2026-11-01"}
+    assert fired(push) == {"tool:Bash:git push", "date:2026-11-18"}
+    assert fired(_ev(tool="Bash", command="ls", cwd="/work/proj")) == {"repo:proj", "date:2026-11-18"}
     locked = _ev("PostToolUse", "Bash", cwd="/elsewhere", command="make",
                  response="database is locked")
-    assert fired(locked) == {"error:database is locked", "date:2026-11-01"}
+    assert fired(locked) == {"error:database is locked", "date:2026-11-18"}
     assert fired(_ev(file_path="/work/proj/a/b.py", cwd="/elsewhere")) == {
-        "path:a/b.py", "date:2026-11-01"}
+        "path:a/b.py", "date:2026-11-18"}
     assert {h.fact_id for h in _find(store, push)} == {
-        by_cue["tool:Bash:git push"], by_cue["date:2026-11-01"]}
+        by_cue["tool:Bash:git push"], by_cue["date:2026-11-18"]}
 
 
 def test_a_memory_whose_several_cues_match_is_shown_once(store) -> None:

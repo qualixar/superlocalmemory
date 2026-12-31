@@ -371,11 +371,42 @@ def _probe_optional_pkg(key: str, label: str, module: str, pip_name: str,
     )
 
 
+def _backend_problem(name: str) -> str:
+    """Why the daemon is not using an installed scale backend, or "" (#368).
+
+    What the daemon recorded in ``backend_status``; read-only, and never opens the
+    backend itself, so this stays cheap."""
+    import sqlite3
+    from contextlib import closing
+
+    from superlocalmemory.infra.data_root import state_path
+
+    path = state_path("memory.db")
+    if not path.exists():
+        return ""
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=2.0)) as conn:
+            row = conn.execute("SELECT status, error_message FROM backend_status "
+                               "WHERE backend_name = ?", (name,)).fetchone()
+    except sqlite3.Error:
+        return ""  # no such table yet, or a busy store: nothing is known
+    if row is None or row[0] not in ("error", "rebuilding"):
+        return ""
+    return f"{row[0]}: {row[1] or 'no detail recorded'}"
+
+
 def probe_lancedb() -> Component:
-    return _probe_optional_pkg(
+    found = _probe_optional_pkg(
         "lancedb", "LanceDB scale backend", "lancedb", "lancedb",
         "not installed (optional large-scale vector backend)",
     )
+    problem = _backend_problem("lancedb") if found.status == STATUS_OK else ""
+    if not problem:
+        return found
+    return replace(
+        found, status=STATUS_DEGRADED,
+        detail=f"{problem}. Recall reads the store directly, so answers are complete",
+        fix_cmd="slm restart")
 
 
 def probe_cozo() -> Component:
